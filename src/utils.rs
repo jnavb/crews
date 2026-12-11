@@ -78,7 +78,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("cache");
     let tmp_path = path.with_file_name(format!(".{}.{}.tmp", file_name, std::process::id()));
     let mut file = private_file_options().open(&tmp_path)?;
-    // The cache holds the refresh token, keep it readable only by the current user
+    // The cache holds access tokens (and the refresh token when there is no credential store),
+    // keep it readable only by the current user
     restrict_permissions(&tmp_path, 0o600);
     file.write_all(bytes)?;
     fs::rename(&tmp_path, path)
@@ -117,13 +118,6 @@ pub fn get_cache<T: DeserializeOwned>(filename: &str) -> Option<T> {
         serde_json::from_str(&file_content).ok()
     } else {
         None
-    }
-}
-
-pub fn delete_cache(filename: &str) {
-    if let Some(project_dirs) = project_dirs() {
-        let cache_path = project_dirs.cache_dir().join(filename);
-        let _ = fs::remove_file(cache_path);
     }
 }
 

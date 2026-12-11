@@ -2,8 +2,8 @@
 //
 // The OAuth device-code flow is blocked by many organizations' Conditional Access policies.
 // This helper instead opens Microsoft's real sign-in page in a webview and completes the
-// regular interactive login, then writes the resulting refresh token into the cache file
-// Crews reads. Crews starts it from its login page; it can also be run by hand.
+// regular interactive login, then hands the resulting refresh token to Crews through the cache
+// file, which Crews moves into the OS credential store as soon as it reads it (src/token_store.rs). Crews starts it from its login page; it can also be run by hand.
 //
 // Your password is typed into Microsoft's page inside the webview and never passes
 // through this program.
@@ -225,8 +225,10 @@ fn exchange_code(code: &str, code_verifier: &str) -> Result<AccessToken, String>
     })
 }
 
-// Writes { "refresh_token": <token> } to access_tokens.json, owner-readable only,
-// where Crews looks for it on startup.
+// Writes { "refresh_token": <token> } to access_tokens.json, owner-readable only, where Crews
+// looks for it. Crews moves it into the keychain and out of the file on its next read (at once when
+// it started this helper). The helper doesn't write the keychain itself: on macOS the item would
+// then belong to this binary, and Crews would be asked to Allow access to it.
 fn save_refresh_token(refresh_token: AccessToken) -> Result<(), String> {
     // Must match utils::project_dirs in the main app
     let project_dirs =

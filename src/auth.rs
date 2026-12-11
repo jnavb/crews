@@ -1,5 +1,6 @@
 use crate::api::{AccessToken, gen_skype_token, gen_token, renew_refresh_token};
-use crate::utils::{delete_cache, get_cache, get_epoch_s, save_to_cache};
+use crate::token_store;
+use crate::utils::get_epoch_s;
 use iced::Task;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
@@ -69,21 +70,20 @@ fn current_refresh_token(access_tokens: &RwLock<HashMap<String, AccessToken>>) -
     access_tokens.read().unwrap().get("refresh_token").cloned()
 }
 
-// Makes sure the refresh token in memory isn't the one that failed, taking the cached one when
+// Makes sure the refresh token in memory isn't the one that failed, taking the stored one when
 // that differs. Returns whether there is another token to retry with.
 fn adopt_other_refresh_token(
     access_tokens: &RwLock<HashMap<String, AccessToken>>,
     failed: Option<&AccessToken>,
 ) -> bool {
-    let cached = get_cache::<HashMap<String, AccessToken>>("access_tokens.json")
-        .and_then(|mut tokens| tokens.remove("refresh_token"));
+    let stored = token_store::store().load_refresh_token();
     let mut tokens = access_tokens.write().unwrap();
     if tokens.get("refresh_token").is_some_and(|token| Some(token) != failed) {
         return true;
     }
-    match cached {
-        Some(cached) if Some(&cached) != failed => {
-            tokens.insert("refresh_token".to_string(), cached);
+    match stored {
+        Some(stored) if Some(&stored) != failed => {
+            tokens.insert("refresh_token".to_string(), stored);
             true
         }
         _ => false,
@@ -91,7 +91,7 @@ fn adopt_other_refresh_token(
 }
 
 // Drops the refresh token that failed, but not one that replaced it meanwhile, in memory or in
-// the shared cache, so one request can't sign out a token another request or instance just got.
+// the shared store, so one request can't sign out a token another request or instance just got.
 fn forget_refresh_token(
     access_tokens: &RwLock<HashMap<String, AccessToken>>,
     failed: Option<&AccessToken>,
@@ -108,26 +108,26 @@ fn forget_refresh_token(
         }
     }
 
-    let cached = get_cache::<HashMap<String, AccessToken>>("access_tokens.json")
-        .and_then(|mut tokens| tokens.remove("refresh_token"));
-    if cached.is_none() || cached.as_ref() == failed {
-        delete_cache("access_tokens.json");
-    }
+    token_store::store().forget(failed);
 }
 
-// Saves the tokens, keeping the cached refresh token when it is newer than ours so an instance
-// started before a re-login doesn't overwrite the fresh token with its stale one.
+// Saves the tokens: the refresh token to the credential store, the access tokens to the cache.
+// A newer stored refresh token wins, so an instance started before a re-login doesn't overwrite
+// the fresh token with its stale one.
+// Works on a copy, so requests needing the map don't wait while the keychain asks to Allow access.
 fn save_tokens(access_tokens: &RwLock<HashMap<String, AccessToken>>) {
-    let cached = get_cache::<HashMap<String, AccessToken>>("access_tokens.json")
-        .and_then(|mut tokens| tokens.remove("refresh_token"));
-    let mut tokens = access_tokens.write().unwrap();
-    if let Some(cached) = cached {
-        let ours_expires = tokens.get("refresh_token").map_or(0, |token| token.expires);
-        if cached.expires > ours_expires {
-            tokens.insert("refresh_token".to_string(), cached);
+    let mut tokens = access_tokens.read().unwrap().clone();
+    let ours = tokens.get("refresh_token").cloned();
+    token_store::store().save_all(&mut tokens);
+    if let Some(kept) = tokens.remove("refresh_token")
+        && Some(&kept) != ours.as_ref()
+    {
+        let mut tokens = access_tokens.write().unwrap();
+        // Unless this request already replaced it with a newer one meanwhile
+        if tokens.get("refresh_token").is_none_or(|token| token.expires < kept.expires) {
+            tokens.insert("refresh_token".to_string(), kept);
         }
     }
-    save_to_cache("access_tokens.json", &*tokens);
 }
 
 // One renewal at a time: twenty pictures on screen when a token expires ask Microsoft for a new

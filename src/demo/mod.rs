@@ -24,7 +24,7 @@ pub fn prepare() {
     }
 
     let refresh_token = AccessToken { value: "demo".to_string(), expires: u64::MAX };
-    save_to_cache("access_tokens.json", &HashMap::from([("refresh_token".to_string(), refresh_token)]));
+    save_to_cache(crate::token_store::TOKENS_FILE, &HashMap::from([("refresh_token".to_string(), refresh_token)]));
     save_to_cache("teams.json", &FIXTURES.details.teams);
     save_to_cache("chats.json", &FIXTURES.details.chats);
     save_to_cache("users.json", &FIXTURES.users);

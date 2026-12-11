@@ -103,6 +103,15 @@ Run it from the repository root: `resources/` and `images/` are resolved relativ
 
 Signing in opens Microsoft's sign-in page in a separate window (the `crews-login` helper, built alongside the app). It can also be run by hand with `cargo +nightly run --bin crews-login`.
 
+### Where the sign-in is kept
+
+The refresh token, which stays valid for weeks and gives access to your chats and files, is kept in the OS credential store: the login keychain on macOS (item `local.crews`, account `refresh_token`) and the Secret Service on Linux (GNOME Keyring, KWallet, KeePassXC…). The access tokens made from it last about an hour and stay in `access_tokens.json` in the cache folder (`~/Library/Caches/local.crews` on macOS, `~/.cache/crews` on Linux), readable only by your user.
+
+- `crews-login` hands a new token to the app through `access_tokens.json`; the app moves it into the credential store as soon as it reads it. A token left in that file by an older version is moved the same way on the first start.
+- When no credential store is available (no Secret Service running, or access to the keychain denied), the refresh token is kept in `access_tokens.json` as before, readable only by your user.
+- macOS ties a keychain item to the binary that created it. Another or a rebuilt binary of Crews (a new release, a `cargo` build) is asked once whether it may use it, and waits until you answer: choose *Always Allow*. The app is ad-hoc signed, so the permission can't carry over to the next build, and every new build asks again.
+- To sign out for good, delete the `local.crews` item in Keychain Access (or run `secret-tool clear service local.crews username refresh_token` on Linux).
+
 ### macOS
 
 `scripts/bundle-macos.sh` builds the release binaries and wraps them in `target/release/Crews.app`, with the app icon from `resources/macos/AppIcon.icns`. Pass `--install` to also copy it to `~/Applications`.
