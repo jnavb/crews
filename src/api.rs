@@ -1,3 +1,5 @@
+#![deny(clippy::unwrap_used)]
+
 pub use crate::api_types::*; // expose the type
 use crate::org_boundary;
 use anyhow::{Context, Result, anyhow};
@@ -9,7 +11,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const LOG_REQUESTS: bool = false;
@@ -54,7 +56,7 @@ fn parse_json<T: DeserializeOwned>(body: &str) -> Result<T, Box<dyn std::error::
 fn get_epoch_s() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap()
+        .unwrap_or_default()
         .as_secs()
 }
 
@@ -103,12 +105,12 @@ pub async fn gen_refresh_token_from_code(
 
     let token_data: HashMap<String, Value> = res.json().await?;
     if let (Some(value), Some(expires_in)) = (
-        token_data.get("refresh_token"),
-        token_data.get("expires_in"),
+        token_data.get("refresh_token").and_then(Value::as_str),
+        token_data.get("expires_in").and_then(Value::as_u64),
     ) {
         let refresh_token = AccessToken {
-            value: value.as_str().unwrap().to_string(),
-            expires: get_epoch_s() + expires_in.as_u64().unwrap(),
+            value: value.to_string(),
+            expires: get_epoch_s() + expires_in,
         };
 
         Ok(refresh_token)
@@ -152,26 +154,26 @@ pub async fn renew_refresh_token(
         .body(body)
         .send()
         .await
-        .unwrap();
+        .map_err(|err| err.to_string())?;
 
     if !res.status().is_success() {
         let error_message = format!(
             "Status code: {}, Response body: {}",
             res.status(),
-            res.text().await.unwrap()
+            res.text().await.unwrap_or_default()
         );
         return Err(error_message);
     }
 
-    let token_data: HashMap<String, Value> = res.json().await.unwrap();
+    let token_data: HashMap<String, Value> = res.json().await.map_err(|err| err.to_string())?;
 
     if let (Some(value), Some(expires_in)) = (
-        token_data.get("refresh_token"),
-        token_data.get("expires_in"),
+        token_data.get("refresh_token").and_then(Value::as_str),
+        token_data.get("expires_in").and_then(Value::as_u64),
     ) {
         let refresh_token = AccessToken {
-            value: value.as_str().unwrap().to_string(),
-            expires: get_epoch_s() + expires_in.as_u64().unwrap(),
+            value: value.to_string(),
+            expires: get_epoch_s() + expires_in,
         };
 
         Ok(refresh_token)
@@ -214,24 +216,25 @@ pub async fn gen_token(
         .body(body)
         .send()
         .await
-        .unwrap();
+        .map_err(|err| err.to_string())?;
 
     if !res.status().is_success() {
         let error_message = format!(
             "Status code: {}, Response body: {}",
             res.status(),
-            res.text().await.unwrap()
+            res.text().await.unwrap_or_default()
         );
         return Err(error_message);
     }
 
-    let token_data: HashMap<String, Value> = res.json().await.unwrap();
-    if let (Some(value), Some(expires_in)) =
-        (token_data.get("access_token"), token_data.get("expires_in"))
-    {
+    let token_data: HashMap<String, Value> = res.json().await.map_err(|err| err.to_string())?;
+    if let (Some(value), Some(expires_in)) = (
+        token_data.get("access_token").and_then(Value::as_str),
+        token_data.get("expires_in").and_then(Value::as_u64),
+    ) {
         let access_token = AccessToken {
-            value: value.as_str().unwrap().to_string(),
-            expires: get_epoch_s() + expires_in.as_u64().unwrap(),
+            value: value.to_string(),
+            expires: get_epoch_s() + expires_in,
         };
 
         Ok(access_token)
@@ -334,7 +337,7 @@ async fn gen_spoidcrl(
         HeaderName::from_static("authorization"),
         HeaderValue::from_str(&access_token)?,
     );
-    headers.insert("Content-Length", "0".parse().unwrap());
+    headers.insert("Content-Length", HeaderValue::from_static("0"));
 
     let client = &*REDIRECTING_CLIENT;
     let res = client
@@ -413,11 +416,13 @@ pub async fn gen_skype_token(
     remember_media_service_url(&token_data);
 
     if let Some(tokens) = token_data.get("tokens") {
-        if let (Some(value), Some(expires_in)) = (tokens.get("skypeToken"), tokens.get("expiresIn"))
-        {
+        if let (Some(value), Some(expires_in)) = (
+            tokens.get("skypeToken").and_then(Value::as_str),
+            tokens.get("expiresIn").and_then(Value::as_u64),
+        ) {
             let refresh_token = AccessToken {
-                value: value.as_str().unwrap().to_string(),
-                expires: get_epoch_s() + expires_in.as_u64().unwrap(),
+                value: value.to_string(),
+                expires: get_epoch_s() + expires_in,
             };
 
             Ok(refresh_token)
@@ -489,7 +494,7 @@ pub async fn properties(token: &AccessToken) -> Result<UserProperties, Box<dyn s
     let mut headers = HeaderMap::new();
     headers.insert(
         HeaderName::from_static("authorization"),
-        HeaderValue::from_str(&access_token).unwrap(),
+        HeaderValue::from_str(&access_token)?,
     );
 
     let client = &*CLIENT;
@@ -655,11 +660,11 @@ pub async fn fetch_short_profile(
 
     headers.insert(
         HeaderName::from_static("authorization"),
-        HeaderValue::from_str(&access_token).unwrap(),
+        HeaderValue::from_str(&access_token)?,
     );
     headers.insert(
         reqwest::header::CONTENT_TYPE,
-        HeaderValue::from_str("application/json;charset=UTF-8").unwrap(),
+        HeaderValue::from_static("application/json;charset=UTF-8"),
     );
 
     let client = &*CLIENT;
@@ -848,7 +853,7 @@ pub async fn sharepoint_download_file(
 
     if res.status() == StatusCode::FOUND {
         if let Some(location) = res.headers().get(LOCATION) {
-            Ok(location.to_str().unwrap().to_string())
+            Ok(location.to_str()?.to_string())
         } else {
             Err("Couldn't get location header".into())
         }
@@ -928,20 +933,28 @@ async fn team_channel_info(
     let mut headers = HeaderMap::new();
     headers.insert(
         HeaderName::from_static("authorization"),
-        HeaderValue::from_str(&access_token).unwrap(),
+        HeaderValue::from_str(&access_token).map_err(|err| err.to_string())?,
     );
 
     let client = &*REDIRECTING_CLIENT;
-    let res = client.get(url).headers(headers).send().await.unwrap();
+    let res = client
+        .get(url)
+        .headers(headers)
+        .send()
+        .await
+        .map_err(|err| err.to_string())?;
 
     if res.status().is_success() {
-        let parsed = res.json::<HashMap<String, Value>>().await.unwrap();
+        let parsed = res
+            .json::<HashMap<String, Value>>()
+            .await
+            .map_err(|err| err.to_string())?;
         Ok(parsed)
     } else {
         let error_message = format!(
             "Status code: {}, Response body: {}",
             res.status(),
-            res.text().await.unwrap()
+            res.text().await.unwrap_or_default()
         );
         Err(error_message)
     }
@@ -967,21 +980,35 @@ async fn document_libraries(
     let mut headers = HeaderMap::new();
     headers.insert(
         HeaderName::from_static("authorization"),
-        HeaderValue::from_str(&access_token).unwrap(),
+        HeaderValue::from_str(&access_token).map_err(|err| err.to_string())?,
     );
-    headers.insert("x-skypetoken", skype_token.value.parse().unwrap());
+    headers.insert(
+        "x-skypetoken",
+        skype_token
+            .value
+            .parse::<HeaderValue>()
+            .map_err(|err| err.to_string())?,
+    );
 
     let client = &*REDIRECTING_CLIENT;
-    let res = client.get(url).headers(headers).send().await.unwrap();
+    let res = client
+        .get(url)
+        .headers(headers)
+        .send()
+        .await
+        .map_err(|err| err.to_string())?;
 
     if res.status().is_success() {
-        let parsed = res.json::<Vec<Value>>().await.unwrap();
+        let parsed = res
+            .json::<Vec<Value>>()
+            .await
+            .map_err(|err| err.to_string())?;
         Ok(parsed)
     } else {
         let error_message = format!(
             "Status code: {}, Response body: {}",
             res.status(),
-            res.text().await.unwrap()
+            res.text().await.unwrap_or_default()
         );
         Err(error_message)
     }
@@ -1009,9 +1036,10 @@ async fn render_list_data_as_stream(
     let mut headers = HeaderMap::new();
     headers.insert(
         HeaderName::from_static("cookie"),
-        HeaderValue::from_str(format!("SPOIDCRL={}", token.value).as_str()).unwrap(),
+        HeaderValue::from_str(format!("SPOIDCRL={}", token.value).as_str())
+            .map_err(|err| err.to_string())?,
     );
-    headers.insert("Content-Length", "0".parse().unwrap());
+    headers.insert("Content-Length", HeaderValue::from_static("0"));
 
     let mut params = HashMap::new();
     params.insert("RenderOptions".to_string(), Value::from(5723911));
@@ -1030,16 +1058,19 @@ async fn render_list_data_as_stream(
         .query(&params)
         .send()
         .await
-        .unwrap();
+        .map_err(|err| err.to_string())?;
 
     if res.status().is_success() {
-        let parsed = res.json::<HashMap<String, Value>>().await.unwrap();
+        let parsed = res
+            .json::<HashMap<String, Value>>()
+            .await
+            .map_err(|err| err.to_string())?;
         Ok(parsed)
     } else {
         let error_message = format!(
             "Status code: {}, Response body: {}",
             res.status(),
-            res.text().await.unwrap()
+            res.text().await.unwrap_or_default()
         );
         Err(error_message)
     }
@@ -1504,7 +1535,9 @@ pub async fn channel_files_folder(
     group_id: &str,
     channel_id: &str,
 ) -> Result<DriveFolder, Box<dyn std::error::Error>> {
-    if let Some(folder) = CHANNEL_FOLDERS.lock().unwrap().get(channel_id) {
+    if let Some(folder) = CHANNEL_FOLDERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner).get(channel_id) {
         return Ok(folder.clone());
     }
 
@@ -1532,7 +1565,7 @@ pub async fn channel_files_folder(
     };
     CHANNEL_FOLDERS
         .lock()
-        .unwrap()
+        .unwrap_or_else(PoisonError::into_inner)
         .insert(channel_id.to_string(), folder.clone());
     Ok(folder)
 }
@@ -1801,7 +1834,7 @@ pub async fn start_thread(
     let access_token = format!("Bearer {}", token.value);
 
     let mut headers = HeaderMap::new();
-    headers.insert("authorization", access_token.parse().unwrap());
+    headers.insert("authorization", access_token.parse()?);
 
     let client = &*CLIENT;
 
@@ -1809,7 +1842,7 @@ pub async fn start_thread(
 
     if res.status().is_success() {
         if let Some(location) = res.headers().get(LOCATION) {
-            Ok(location.to_str().unwrap().to_string())
+            Ok(location.to_str()?.to_string())
         } else {
             Err("Couldn't get location header".into())
         }
@@ -1842,7 +1875,7 @@ pub async fn add_member(
     let access_token = format!("Bearer {}", token.value);
 
     let mut headers = HeaderMap::new();
-    headers.insert("authorization", access_token.parse().unwrap());
+    headers.insert("authorization", access_token.parse()?);
 
     let client = &*CLIENT;
 
