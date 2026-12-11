@@ -1,11 +1,17 @@
 // Where the refresh token lives.
 //
-// The refresh token is long-lived and mints access tokens for chats, Graph, SharePoint and search,
-// so it is kept in the OS credential store (the login keychain on macOS, the Secret Service on
-// Linux), under the service "local.crews" and account "refresh_token". The short-lived access
-// tokens (about an hour) stay in access_tokens.json in the cache folder, owner-readable only.
+// By default it is in access_tokens.json in the cache folder, owner-readable only, next to the
+// short-lived access tokens, and the credential store is never called.
 //
-// access_tokens.json still carries a refresh token in three cases:
+// With CREWS_KEYCHAIN=1 the long-lived refresh token, which mints access tokens for chats, Graph,
+// SharePoint and search, is kept in the OS credential store instead (the login keychain on macOS,
+// the Secret Service on Linux), under the service "local.crews" and account "refresh_token". The
+// access tokens (about an hour) stay in the file. It is opt-in because on macOS every new build of
+// an ad-hoc signed binary is asked to Allow access to the item and waits until someone answers,
+// and because all instances sharing the cache must agree: one that keeps the token in the keychain
+// takes it out of the file, where the others look for it.
+//
+// With the keychain on, access_tokens.json still carries a refresh token in three cases:
 // - crews-login hands a new one over through it; the next load moves it into the keychain;
 // - versions before the keychain kept it there; the first load moves it the same way;
 // - the credential store can't be used (no Secret Service running, access denied): the token is
@@ -26,6 +32,11 @@ const KEYCHAIN_SERVICE: &str = "local.crews";
 
 // Abstracts the credential store so the logic can be tested without touching the real keychain
 pub trait Secrets {
+    // False when the credential store is off: the token then stays in the file and none of the
+    // other methods is called
+    fn enabled(&self) -> bool {
+        true
+    }
     // Ok(None) when the store works but has no token
     fn get(&self) -> Result<Option<String>, String>;
     fn set(&self, secret: &str) -> Result<(), String>;
@@ -67,10 +78,13 @@ impl Secrets for Keychain {
     }
 }
 
-// The demo build signs in with a fake token and must never touch the real keychain item
+// The default, and always in the demo build, whose fake token must never touch the real item
 pub struct FileOnly;
 
 impl Secrets for FileOnly {
+    fn enabled(&self) -> bool {
+        false
+    }
     fn get(&self) -> Result<Option<String>, String> {
         Err("credential store disabled".to_string())
     }
@@ -91,15 +105,27 @@ pub fn store() -> TokenStore<Box<dyn Secrets>> {
     let file = project_dirs()
         .map(|dirs| dirs.cache_dir().join(TOKENS_FILE))
         .unwrap_or_else(|| PathBuf::from(TOKENS_FILE));
-    let secrets: Box<dyn Secrets> = if cfg!(feature = "demo") {
-        Box::new(FileOnly)
-    } else {
+    let secrets: Box<dyn Secrets> = if keychain_enabled() {
         Box::new(Keychain::new(KEYCHAIN_SERVICE))
+    } else {
+        Box::new(FileOnly)
     };
     TokenStore::new(secrets, file)
 }
 
+// CREWS_KEYCHAIN=1 (or true/yes/on) turns the credential store on, in debug and release builds alike
+pub fn keychain_enabled() -> bool {
+    !cfg!(feature = "demo") && std::env::var("CREWS_KEYCHAIN").is_ok_and(|value| is_on(&value))
+}
+
+fn is_on(value: &str) -> bool {
+    matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+}
+
 impl Secrets for Box<dyn Secrets> {
+    fn enabled(&self) -> bool {
+        (**self).enabled()
+    }
     fn get(&self) -> Result<Option<String>, String> {
         (**self).get()
     }
@@ -118,6 +144,9 @@ impl<S: Secrets> TokenStore<S> {
 
     // The refresh token, moving one found in the file into the credential store
     pub fn load_refresh_token(&self) -> Option<AccessToken> {
+        if !self.secrets.enabled() {
+            return read_tokens(&self.file).and_then(|mut tokens| tokens.remove(REFRESH_TOKEN));
+        }
         let stored = match self.secrets.get() {
             Ok(secret) => Ok(secret.and_then(|secret| serde_json::from_str::<AccessToken>(&secret).ok())),
             Err(e) => Err(e),
@@ -172,7 +201,9 @@ impl<S: Secrets> TokenStore<S> {
         }
 
         let mut to_file = tokens.clone();
-        if let Some(refresh_token) = tokens.get(REFRESH_TOKEN) {
+        if let Some(refresh_token) = tokens.get(REFRESH_TOKEN)
+            && self.secrets.enabled()
+        {
             let in_store = stored.as_ref() == Some(refresh_token) && !self.file_has(refresh_token);
             if in_store || self.put(refresh_token).is_ok() {
                 to_file.remove(REFRESH_TOKEN);
@@ -188,7 +219,9 @@ impl<S: Secrets> TokenStore<S> {
     pub fn forget(&self, failed: Option<&AccessToken>) {
         let current = self.load_refresh_token();
         if current.is_none() || current.as_ref() == failed {
-            if let Err(e) = self.secrets.delete() {
+            if self.secrets.enabled()
+                && let Err(e) = self.secrets.delete()
+            {
                 eprintln!("Could not delete the refresh token from the credential store: {e}");
             }
             let _ = fs::remove_file(&self.file);
@@ -365,6 +398,58 @@ mod tests {
 
         assert_eq!(read_tokens(&file).unwrap(), tokens);
         assert_eq!(store.load_refresh_token(), Some(token("refresh", 100)));
+    }
+
+    // A store that fails the test if anything but enabled() is called
+    struct Untouchable;
+
+    impl Secrets for Untouchable {
+        fn enabled(&self) -> bool {
+            false
+        }
+        fn get(&self) -> Result<Option<String>, String> {
+            panic!("the credential store was read while off")
+        }
+        fn set(&self, _: &str) -> Result<(), String> {
+            panic!("the credential store was written while off")
+        }
+        fn delete(&self) -> Result<(), String> {
+            panic!("the credential store was deleted from while off")
+        }
+    }
+
+    #[test]
+    fn off_keeps_everything_in_the_file_without_calling_the_store() {
+        let file = temp_file("off");
+        let store = TokenStore::new(Untouchable, file.clone());
+        let mut tokens = HashMap::from([
+            (REFRESH_TOKEN.to_string(), token("refresh", 100)),
+            ("scope".to_string(), token("access", 50)),
+        ]);
+
+        store.save_all(&mut tokens);
+        assert_eq!(read_tokens(&file).unwrap(), tokens);
+        assert_eq!(store.load_all(), tokens);
+
+        // crews-login hands over a newer token: it is read from the file and stays there
+        write_tokens(&file, &HashMap::from([(REFRESH_TOKEN.to_string(), token("new", 200))]));
+        let mut ours = tokens.clone();
+        store.save_all(&mut ours);
+        assert_eq!(ours.get(REFRESH_TOKEN), Some(&token("new", 200)));
+        assert_eq!(read_tokens(&file).unwrap().get(REFRESH_TOKEN), Some(&token("new", 200)));
+
+        store.forget(Some(&token("new", 200)));
+        assert_eq!(store.load_refresh_token(), None);
+    }
+
+    #[test]
+    fn the_switch_reads_common_spellings() {
+        for value in ["1", "true", "YES", " on "] {
+            assert!(is_on(value), "{value}");
+        }
+        for value in ["", "0", "false", "off", "no"] {
+            assert!(!is_on(value), "{value}");
+        }
     }
 
     #[test]
