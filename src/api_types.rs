@@ -295,7 +295,7 @@ pub struct Message {
     #[serde(alias = "clientmessageid")]
     pub client_message_id: Option<String>,
     #[serde(deserialize_with = "strip_url")]
-    // In some cases the id is displayed as a contacts url, https://teams.microsoft.com/api/chatsvc/emea/v1/users/ME/contacts/8:orgid:<user id>
+    // In some cases the id is displayed as a contacts url, https://teams.microsoft.com/api/chatsvc/<region>/v1/users/ME/contacts/8:orgid:<user id>
     pub from: Option<String>,
     #[serde(alias = "imdisplayname")]
     pub im_display_name: Option<String>,
@@ -480,15 +480,7 @@ where
     D: Deserializer<'de>,
 {
     let opt = Option::<String>::deserialize(deserializer)?;
-    Ok(opt.map(|url| {
-        let pass1 = url
-            .strip_prefix("https://teams.microsoft.com/api/chatsvc/emea/v1/users/ME/contacts/")
-            .unwrap_or(&url);
-        pass1
-            .strip_prefix("https://notifications.skype.net/v1/users/ME/contacts/")
-            .unwrap_or(&pass1)
-            .to_string()
-    }))
+    Ok(opt.map(|url| crate::region::contact_from_link(&url).unwrap_or(&url).to_string()))
 }
 
 fn trim_quotes<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>

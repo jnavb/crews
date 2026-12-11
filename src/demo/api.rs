@@ -211,6 +211,10 @@ pub async fn add_member(_token: &AccessToken, _thread_id: &str, _body: String) -
 
 // ---- Uploads ----
 
+pub async fn learn_region(_token: &AccessToken) -> Result<()> {
+    Ok(())
+}
+
 pub async fn media_service_url(_token: &AccessToken) -> Result<String> {
     unavailable("Uploading")
 }

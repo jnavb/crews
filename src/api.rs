@@ -1,5 +1,6 @@
 pub use crate::api_types::*; // expose the type
 use crate::org_boundary;
+use crate::region;
 use anyhow::{Context, Result, anyhow};
 use bytes::Bytes;
 use reqwest::header::{CONTENT_RANGE, HeaderMap, HeaderName, HeaderValue, LOCATION, RETRY_AFTER};
@@ -245,7 +246,7 @@ async fn user_aggregate_settings(
     token: &AccessToken,
     json_body: &HashMap<String, bool>,
 ) -> Result<HashMap<String, Value>, anyhow::Error> {
-    let url = "https://teams.microsoft.com/api/mt/part/emea-02/beta/users/useraggregatesettings";
+    let url = &format!("{}/beta/users/useraggregatesettings", region::urls().middle_tier);
     if LOG_REQUESTS {
         println!("Log: POST {}", url);
     }
@@ -410,7 +411,7 @@ pub async fn gen_skype_token(
 
     let token_data: HashMap<String, Value> = res.json().await?;
 
-    remember_media_service_url(&token_data);
+    remember_authz(&token_data);
 
     if let Some(tokens) = token_data.get("tokens") {
         if let (Some(value), Some(expires_in)) = (tokens.get("skypeToken"), tokens.get("expiresIn"))
@@ -432,7 +433,7 @@ pub async fn gen_skype_token(
 // Api: Emea v2
 // Scope: https://chatsvcagg.teams.microsoft.com/.default
 pub async fn teams_me(token: &AccessToken) -> Result<UserDetails, Box<dyn std::error::Error>> {
-    let url = "https://teams.microsoft.com/api/csa/emea/api/v2/teams/users/me";
+    let url = &format!("{}/api/v2/teams/users/me", region::urls().teams_and_channels);
     if LOG_REQUESTS {
         println!("Log: GET {}", url);
     }
@@ -479,7 +480,7 @@ pub async fn teams_me(token: &AccessToken) -> Result<UserDetails, Box<dyn std::e
 // Api: Emea v1
 // Scope: TODO
 pub async fn properties(token: &AccessToken) -> Result<UserProperties, Box<dyn std::error::Error>> {
-    let url = "https://teams.microsoft.com/api/chatsvc/emea/v1/users/ME/properties";
+    let url = &format!("{}/v1/users/ME/properties", region::urls().chat_service);
     if LOG_REQUESTS {
         println!("Log: GET {}", url);
     }
@@ -523,8 +524,8 @@ pub async fn conversations(
     };
 
     let url = format!(
-        "https://teams.microsoft.com/api/chatsvc/emea/v1/users/ME/conversations/{}/messages?pageSize=200",
-        thread_part
+        "{}/v1/users/ME/conversations/{}/messages?pageSize=200",
+        region::urls().chat_service, thread_part
     );
 
     if LOG_REQUESTS {
@@ -565,8 +566,8 @@ pub async fn message_property(
     body: String,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let url = format!(
-        "https://teams.microsoft.com/api/chatsvc/emea/v1/users/ME/conversations/{}/messages/{}/properties?name={}",
-        thread_id, message_id, property_name
+        "{}/v1/users/ME/conversations/{}/messages/{}/properties?name={}",
+        region::urls().chat_service, thread_id, message_id, property_name
     );
 
     if LOG_REQUESTS {
@@ -608,8 +609,8 @@ pub async fn consumption_horizon(
     body: String,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let url = format!(
-        "https://teams.microsoft.com/api/chatsvc/emea/v1/users/ME/conversations/{}/properties?name=consumptionhorizon",
-        thread_id
+        "{}/v1/users/ME/conversations/{}/properties?name=consumptionhorizon",
+        region::urls().chat_service, thread_id
     );
 
     if LOG_REQUESTS {
@@ -644,7 +645,7 @@ pub async fn fetch_short_profile(
     token: &AccessToken,
     user_ids: &Vec<String>,
 ) -> Result<FetchShortProfile, Box<dyn std::error::Error>> {
-    let url = "https://teams.microsoft.com/api/mt/part/emea-02/beta/users/fetchShortProfile";
+    let url = &format!("{}/beta/users/fetchShortProfile", region::urls().middle_tier);
     if LOG_REQUESTS {
         println!("Log: POST {}", url);
     }
@@ -871,8 +872,8 @@ pub async fn team_conversations(
     continuation_token: Option<&str>,
 ) -> Result<TeamConversations, Box<dyn std::error::Error>> {
     let mut url = format!(
-        "https://teams.microsoft.com/api/csa/emea/api/v2/teams/{}/channels/{}",
-        team_id, topic_id
+        "{}/api/v2/teams/{}/channels/{}",
+        region::urls().teams_and_channels, team_id, topic_id
     );
     // Without it the newest 20 reply chains, with it the 20 before the previous page
     if let Some(token) = continuation_token {
@@ -955,8 +956,8 @@ async fn document_libraries(
     topic_id: &str,
 ) -> Result<Vec<Value>, String> {
     let url = format!(
-        "https://teams.microsoft.com/api/mt/part/emea-02/beta/channels/{}/documentlibraries",
-        topic_id
+        "{}/beta/channels/{}/documentlibraries",
+        region::urls().middle_tier, topic_id
     );
     if LOG_REQUESTS {
         println!("Log: GET {}", url);
@@ -1055,8 +1056,8 @@ pub async fn authorize_team_picture(
 ) -> Result<Bytes, Box<dyn std::error::Error>> {
     // The path needs a user id, but the picture goes by the token, so any id serves
     let url = format!(
-        "https://teams.microsoft.com/api/mt/part/emea-02/beta/users/00000000-0000-0000-0000-000000000000/profilepicturev2/teams/{}",
-        group_id
+        "{}/beta/users/00000000-0000-0000-0000-000000000000/profilepicturev2/teams/{}",
+        region::urls().middle_tier, group_id
     );
     if LOG_REQUESTS {
         println!("Log: GET {}", url);
@@ -1110,8 +1111,8 @@ pub async fn authorize_profile_picture(
     display_name: &str,
 ) -> Result<Bytes, Box<dyn std::error::Error>> {
     let url = format!(
-        "https://teams.microsoft.com/api/mt/part/emea-02/beta/users/{}/profilepicturev2",
-        user_id
+        "{}/beta/users/{}/profilepicturev2",
+        region::urls().middle_tier, user_id
     );
     if LOG_REQUESTS {
         println!("Log: GET {}", url);
@@ -1172,11 +1173,14 @@ pub fn is_teams_media_url(url: &str) -> bool {
 }
 
 // The tenant's media service, where inline images live (https://ch-prod.asyncgw.teams.microsoft.com).
-// The authz response that hands out the skype token names it.
+// The authz response that hands out the skype token names it, and the tenant's region.
 static MEDIA_SERVICE_URL: OnceLock<String> = OnceLock::new();
 
-fn remember_media_service_url(authz: &HashMap<String, Value>) {
+fn remember_authz(authz: &HashMap<String, Value>) {
     let regions = authz.get("regionGtms");
+    if let Some(regions) = regions {
+        region::remember(regions);
+    }
     let url = regions
         .and_then(|regions| regions.get("amsV2").or_else(|| regions.get("ams")))
         .and_then(Value::as_str)
@@ -1196,6 +1200,25 @@ pub async fn media_service_url(token: &AccessToken) -> Result<String, Box<dyn st
         return Ok(url.clone());
     }
 
+    authz(token).await?;
+    MEDIA_SERVICE_URL
+        .get()
+        .cloned()
+        .ok_or_else(|| "The authz response doesn't name a media service".into())
+}
+
+// Api: Authsvc
+// Scope: https://api.spaces.skype.com/Authorization.ReadWrite
+// Learns the tenant's region (see region.rs) when no earlier run has, before the first requests
+// that depend on it
+pub async fn learn_region(token: &AccessToken) -> Result<(), Box<dyn std::error::Error>> {
+    if !region::is_known() {
+        authz(token).await?;
+    }
+    Ok(())
+}
+
+async fn authz(token: &AccessToken) -> Result<(), Box<dyn std::error::Error>> {
     let url = "https://teams.microsoft.com/api/authsvc/v1.0/authz";
     if LOG_REQUESTS {
         println!("Log: POST {}", url);
@@ -1218,11 +1241,8 @@ pub async fn media_service_url(token: &AccessToken) -> Result<String, Box<dyn st
     }
 
     let authz: HashMap<String, Value> = res.json().await?;
-    remember_media_service_url(&authz);
-    MEDIA_SERVICE_URL
-        .get()
-        .cloned()
-        .ok_or_else(|| "The authz response doesn't name a media service".into())
+    remember_authz(&authz);
+    Ok(())
 }
 
 // Api: AMS
@@ -1619,7 +1639,8 @@ pub async fn authorize_merged_profile_picture(
     user_id: &str,
 ) -> Result<Bytes, Box<dyn std::error::Error>> {
     let url = format!(
-        "https://teams.microsoft.com/api/mt/part/emea-02/beta/users/{user_id}/mergedProfilePicturev2"
+        "{}/beta/users/{user_id}/mergedProfilePicturev2",
+        region::urls().middle_tier
     );
     if LOG_REQUESTS {
         println!("Log: GET {}", url);
@@ -1677,8 +1698,8 @@ pub async fn send_message(
     body: String,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let url = format!(
-        "https://teams.microsoft.com/api/chatsvc/emea/v1/users/ME/conversations/{}/messages",
-        conversation_id
+        "{}/v1/users/ME/conversations/{}/messages",
+        region::urls().chat_service, conversation_id
     );
     if LOG_REQUESTS {
         println!("Log: POST {}", url);
@@ -1714,8 +1735,8 @@ pub async fn delete_message(
     message_id: &str,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let url = format!(
-        "https://teams.microsoft.com/api/chatsvc/emea/v1/users/ME/conversations/{}/messages/{}?behavior=softDelete",
-        conversation_id, message_id,
+        "{}/v1/users/ME/conversations/{}/messages/{}?behavior=softDelete",
+        region::urls().chat_service, conversation_id, message_id,
     );
     if LOG_REQUESTS {
         println!("Log: DELETE {}", url);
@@ -1755,8 +1776,8 @@ pub async fn edit_message(
     body: String,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let url = format!(
-        "https://teams.microsoft.com/api/chatsvc/emea/v1/users/ME/conversations/{}/messages/{}",
-        conversation_id, message_id,
+        "{}/v1/users/ME/conversations/{}/messages/{}",
+        region::urls().chat_service, conversation_id, message_id,
     );
     if LOG_REQUESTS {
         println!("Log: PUT {}", url);
@@ -1792,7 +1813,7 @@ pub async fn start_thread(
     token: &AccessToken,
     body: String,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let url = "https://teams.microsoft.com/api/chatsvc/emea/v1/threads";
+    let url = &format!("{}/v1/threads", region::urls().chat_service);
 
     if LOG_REQUESTS {
         println!("Log: POST {}", url);
@@ -1831,8 +1852,8 @@ pub async fn add_member(
     body: String,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let url = format!(
-        "https://teams.microsoft.com/api/chatsvc/emea/v1/threads/{}/members",
-        thread_id
+        "{}/v1/threads/{}/members",
+        region::urls().chat_service, thread_id
     );
 
     if LOG_REQUESTS {

@@ -119,7 +119,8 @@ pub async fn websockets_subscription(
     body: String,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let url = format!(
-        "https://teams.microsoft.com/ups/emea/v1/pubsub/subscriptions/{}",
+        "{}/v1/pubsub/subscriptions/{}",
+        crate::region::urls().unified_presence,
         endpoint
     );
 
