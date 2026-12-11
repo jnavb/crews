@@ -2,7 +2,7 @@ cargo-features = ["codegen-backend"]
 
 [package]
 name = "crews"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 description = "Native, lightweight, unofficial desktop client for Microsoft Teams, written in Rust and iced"
 license = "MPL-2.0"

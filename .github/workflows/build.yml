@@ -139,10 +139,37 @@ jobs:
             dist/*-portable.zip
           if-no-files-found: error
 
+  macos:
+    name: macOS app
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+
+      # Apple silicon + Intel in one ad-hoc signed Crews.app (not notarized)
+      - name: Build Crews.app
+        run: scripts/bundle-macos.sh --universal
+
+      - name: Zip
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          mkdir -p dist
+          ditto -c -k --keepParent target/release/Crews.app "dist/Crews-$version-macos-universal.zip"
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: crews-macos-universal
+          path: dist/*-macos-universal.zip
+          if-no-files-found: error
+
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows]
+    needs: [linux, windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
