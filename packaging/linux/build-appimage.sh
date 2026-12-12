@@ -21,9 +21,17 @@ cp "$ROOT/resources/crews.desktop" "$APPDIR/crews.desktop"
 cp "$ROOT/resources/crews.desktop" "$APPDIR/usr/share/applications/"
 cp "$ROOT/resources/crews.svg" "$APPDIR/crews.svg"
 cp "$ROOT/resources/crews.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/"
-# .DirIcon must be a PNG (thumbnailers use it)
+# PNG sizes for desktops that don't render SVG icons, and .DirIcon, which must be a PNG
+# (thumbnailers and AppImage managers use it)
 if command -v rsvg-convert >/dev/null; then
-  rsvg-convert -w 256 -h 256 "$ROOT/resources/crews.svg" -o "$APPDIR/.DirIcon"
+  for size in 48 64 128 256 512; do
+    dir="$APPDIR/usr/share/icons/hicolor/${size}x${size}/apps"
+    mkdir -p "$dir"
+    rsvg-convert -w "$size" -h "$size" "$ROOT/resources/crews.svg" -o "$dir/crews.png"
+  done
+  cp "$APPDIR/usr/share/icons/hicolor/256x256/apps/crews.png" "$APPDIR/.DirIcon"
+else
+  echo "rsvg-convert not found: the AppImage gets only the SVG icon" >&2
 fi
 
 # A fixed appimagetool release, checked against its published SHA-256
