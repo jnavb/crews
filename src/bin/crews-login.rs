@@ -89,7 +89,7 @@ fn main() {
     // redirects back to the Teams redirect URI we grab the authorization code and stop,
     // so the webview never actually loads the Teams page.
     let nav_proxy = proxy.clone();
-    let _webview = WebViewBuilder::new()
+    let builder = WebViewBuilder::new()
         .with_url(&authorize_url)
         .with_navigation_handler(move |url: String| {
             if url.starts_with(REDIRECT_URI) {
@@ -104,9 +104,15 @@ fn main() {
                 return false; // don't navigate to the Teams page itself
             }
             true
-        })
-        .build(&window)
-        .expect("Failed to create webview");
+        });
+    let _webview = match build_webview(builder, &window) {
+        Ok(webview) => webview,
+        Err(e) => {
+            // The last stderr line is what Crews shows on its login page
+            eprintln!("Couldn't open the sign-in page: {e}");
+            std::process::exit(1);
+        }
+    };
 
     let (done_tx, _done_rx) = channel::<()>();
 
@@ -133,6 +139,37 @@ fn main() {
             _ => {}
         }
     });
+}
+
+// On Linux the webview goes into the tao window's GTK box. wry's generic build() goes through a
+// raw window handle, which it only supports on X11, so it failed on Wayland with
+// UnsupportedWindowHandle. build_gtk works on both.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "dragonfly",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd"
+))]
+fn build_webview(builder: WebViewBuilder, window: &tao::window::Window) -> wry::Result<wry::WebView> {
+    use tao::platform::unix::WindowExtUnix;
+    use wry::WebViewBuilderExtUnix;
+
+    match window.default_vbox() {
+        Some(vbox) => builder.build_gtk(vbox),
+        None => builder.build_gtk(window.gtk_window()),
+    }
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "dragonfly",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd"
+)))]
+fn build_webview(builder: WebViewBuilder, window: &tao::window::Window) -> wry::Result<wry::WebView> {
+    builder.build(window)
 }
 
 // Pulls `code` (or an `error`) out of the redirect URL's query or fragment.
