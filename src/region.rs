@@ -18,14 +18,17 @@ pub struct RegionUrls {
     pub chat_service: String,
     // Teams and channels service, e.g. https://teams.microsoft.com/api/csa/emea
     pub teams_and_channels: String,
-    // Unified presence, e.g. https://teams.microsoft.com/ups/emea
+    // Unified presence, e.g. https://presence.teams.microsoft.com or https://teams.microsoft.com/ups/emea
     pub unified_presence: String,
 }
 
 impl Default for RegionUrls {
     // Used only until the authz response has been seen: the region Crews was written against
     fn default() -> Self {
-        RegionUrls::for_region("emea", "https://teams.microsoft.com/api/mt/part/emea-02")
+        RegionUrls {
+            unified_presence: "https://teams.microsoft.com/ups/emea".to_string(),
+            ..RegionUrls::for_region("emea", "https://teams.microsoft.com/api/mt/part/emea-02")
+        }
     }
 }
 
@@ -35,8 +38,19 @@ impl RegionUrls {
             middle_tier: middle_tier.to_string(),
             chat_service: format!("https://teams.microsoft.com/api/chatsvc/{region}"),
             teams_and_channels: format!("https://teams.microsoft.com/api/csa/{region}"),
-            unified_presence: format!("https://teams.microsoft.com/ups/{region}"),
+            // There's no /ups/<region> for every region (/ups/amer answers 405); the global host
+            // serves them all
+            unified_presence: GLOBAL_PRESENCE.to_string(),
         }
+    }
+
+    // Whether every URL points at the kind of service it's used for. A region.json written by an
+    // older Crews may not: some tenants' authz names the middle tier as teamsAndChannelsService.
+    fn is_usable(&self) -> bool {
+        self.middle_tier.starts_with(MIDDLE_TIER)
+            && self.chat_service.starts_with(CHAT_SERVICE)
+            && self.teams_and_channels.starts_with(TEAMS_AND_CHANNELS)
+            && is_presence_url(&self.unified_presence)
     }
 
     // Reads the `regionGtms` object of an authz response. None when it doesn't say which region the
@@ -48,8 +62,14 @@ impl RegionUrls {
                 .and_then(teams_url)
         };
 
-        let chat_service = url("chatServiceAfd");
-        let teams_and_channels = url("teamsAndChannelsService");
+        // Each URL is only taken if it points at the service it's used for. Some tenants' authz
+        // names the partitioned middle tier (…/api/mt/part/amer-02) as teamsAndChannelsService,
+        // where the chat list isn't (404); chatSvcAggAfd then names the chat service aggregator
+        let chat_service = url("chatServiceAfd").filter(|url| url.starts_with(CHAT_SERVICE));
+        let teams_and_channels = ["chatSvcAggAfd", "teamsAndChannelsService"]
+            .into_iter()
+            .filter_map(url)
+            .find(|url| url.starts_with(TEAMS_AND_CHANNELS));
         let region = [&chat_service, &teams_and_channels]
             .into_iter()
             .flatten()
@@ -67,7 +87,7 @@ impl RegionUrls {
         let middle_tier = ["userProfileService", "middleTier"]
             .into_iter()
             .filter_map(url)
-            .find(|url| url.starts_with("https://teams.microsoft.com/api/mt/"))
+            .find(|url| url.starts_with(MIDDLE_TIER))
             .unwrap_or_else(|| format!("https://teams.microsoft.com/api/mt/{region}"));
 
         let fallback = RegionUrls::for_region(&region, &middle_tier);
@@ -76,10 +96,19 @@ impl RegionUrls {
             chat_service: chat_service.unwrap_or(fallback.chat_service),
             teams_and_channels: teams_and_channels.unwrap_or(fallback.teams_and_channels),
             unified_presence: url("unifiedPresence")
-                .filter(|url| url.starts_with("https://teams.microsoft.com/ups/"))
+                .filter(|url| is_presence_url(url))
                 .unwrap_or(fallback.unified_presence),
         })
     }
+}
+
+const MIDDLE_TIER: &str = "https://teams.microsoft.com/api/mt/";
+const CHAT_SERVICE: &str = "https://teams.microsoft.com/api/chatsvc/";
+const TEAMS_AND_CHANNELS: &str = "https://teams.microsoft.com/api/csa/";
+const GLOBAL_PRESENCE: &str = "https://presence.teams.microsoft.com";
+
+fn is_presence_url(url: &str) -> bool {
+    url == GLOBAL_PRESENCE || url.starts_with("https://teams.microsoft.com/ups/")
 }
 
 // The requests carry the user's tokens, so only Teams hosts are taken from the response
@@ -102,8 +131,9 @@ fn region_name(name: &str) -> Option<String> {
         .then(|| name.to_string())
 }
 
+// A cached region.json that isn't usable is dropped, so authz is asked again (see main.rs)
 static REGION: LazyLock<RwLock<Option<RegionUrls>>> =
-    LazyLock::new(|| RwLock::new(get_cache::<RegionUrls>(CACHE_FILE)));
+    LazyLock::new(|| RwLock::new(get_cache::<RegionUrls>(CACHE_FILE).filter(RegionUrls::is_usable)));
 
 // The tenant's URLs, or emea's while they aren't known yet
 pub fn urls() -> RegionUrls {
@@ -166,7 +196,7 @@ mod tests {
                 middle_tier: "https://teams.microsoft.com/api/mt/part/amer-03".to_string(),
                 chat_service: "https://teams.microsoft.com/api/chatsvc/amer".to_string(),
                 teams_and_channels: "https://teams.microsoft.com/api/csa/amer".to_string(),
-                unified_presence: "https://teams.microsoft.com/ups/amer".to_string(),
+                unified_presence: "https://presence.teams.microsoft.com".to_string(),
             })
         );
     }
@@ -185,7 +215,7 @@ mod tests {
                 middle_tier: "https://teams.microsoft.com/api/mt/apac".to_string(),
                 chat_service: "https://teams.microsoft.com/api/chatsvc/apac".to_string(),
                 teams_and_channels: "https://teams.microsoft.com/api/csa/apac".to_string(),
-                unified_presence: "https://teams.microsoft.com/ups/apac".to_string(),
+                unified_presence: "https://presence.teams.microsoft.com".to_string(),
             })
         );
 
@@ -194,6 +224,52 @@ mod tests {
             RegionUrls::from_region_gtms(&only_chat["regionGtms"]).map(|urls| urls.middle_tier),
             Some("https://teams.microsoft.com/api/mt/emea".to_string())
         );
+    }
+
+    #[test]
+    fn takes_only_urls_of_the_right_service() {
+        // What an amer tenant's authz said in December 2026: teamsAndChannelsService is the
+        // middle tier, and the chat service aggregator is chatSvcAggAfd
+        let authz = json!({
+            "regionGtms": {
+                "chatService": "https://amer.ng.msg.teams.microsoft.com",
+                "chatServiceAfd": "https://teams.microsoft.com/api/chatsvc/amer",
+                "chatSvcAggAfd": "https://teams.microsoft.com/api/csa/amer",
+                "middleTier": "https://teams.microsoft.com/api/mt/part/amer-02",
+                "teamsAndChannelsService": "https://teams.microsoft.com/api/mt/part/amer-02",
+                "userProfileService": "https://teams.microsoft.com/api/userprofilesvc/amer",
+                "unifiedPresence": "https://presence.teams.microsoft.com",
+            }
+        });
+        assert_eq!(
+            RegionUrls::from_region_gtms(&authz["regionGtms"]),
+            Some(RegionUrls {
+                middle_tier: "https://teams.microsoft.com/api/mt/part/amer-02".to_string(),
+                chat_service: "https://teams.microsoft.com/api/chatsvc/amer".to_string(),
+                teams_and_channels: "https://teams.microsoft.com/api/csa/amer".to_string(),
+                unified_presence: "https://presence.teams.microsoft.com".to_string(),
+            })
+        );
+
+        // Without chatSvcAggAfd, it's derived from the region instead of using the middle tier
+        let mut gtms = authz["regionGtms"].clone();
+        gtms.as_object_mut().unwrap().remove("chatSvcAggAfd");
+        assert_eq!(
+            RegionUrls::from_region_gtms(&gtms).map(|urls| urls.teams_and_channels),
+            Some("https://teams.microsoft.com/api/csa/amer".to_string())
+        );
+    }
+
+    #[test]
+    fn drops_a_cached_region_from_older_versions() {
+        let written_by_0_8_1 = RegionUrls {
+            middle_tier: "https://teams.microsoft.com/api/mt/part/amer-02".to_string(),
+            chat_service: "https://teams.microsoft.com/api/chatsvc/amer".to_string(),
+            teams_and_channels: "https://teams.microsoft.com/api/mt/part/amer-02".to_string(),
+            unified_presence: "https://teams.microsoft.com/ups/amer".to_string(),
+        };
+        assert!(!written_by_0_8_1.is_usable());
+        assert!(RegionUrls::default().is_usable());
     }
 
     #[test]

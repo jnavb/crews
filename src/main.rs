@@ -5702,9 +5702,10 @@ impl Counter {
                     "https://presence.teams.microsoft.com/.default",
                     &tenant,
                     move |token| async move {
-                        websockets_subscription(&token, &endpoint, &surl, body)
-                            .await
-                            .unwrap();
+                        // Without it there's no presence, but chats still work: no reason to crash
+                        if let Err(e) = websockets_subscription(&token, &endpoint, &surl, body).await {
+                            eprintln!("Failed to subscribe to presence: {}", e);
+                        }
                     },
                     Message::DoNothing,
                 )
