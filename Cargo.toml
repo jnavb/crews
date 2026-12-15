@@ -55,10 +55,11 @@ webbrowser = "1.0.3"
 xxhash-rust = { version = "0.8.15", features = ["xxh3", "const_xxh3"] }
 arboard = "3.7.0"
 
-# Whether the system is in dark mode: the XDG desktop portal on Linux, the registry on Windows
-# (macOS asks `defaults`, see settings.rs)
 [target.'cfg(not(target_os = "macos"))'.dependencies]
+# XDG desktop portal on Linux, registry on Windows (macOS asks `defaults`, see settings.rs).
 dark-light = "3"
+# Banners on Linux (D-Bus) and Windows (toasts). 4.19 moves to zbus 6.
+notify-rust = "~4.18"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.1"

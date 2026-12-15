@@ -1,8 +1,9 @@
-// macOS banners for incoming messages. Everything in them comes from the websocket push and what
-// is already loaded, so they cost no request to Teams. Only a bundled app (the installed
-// Crews.app) can post them: a dev build run with cargo has no bundle id, and asking macOS for the
-// notification center without one aborts the process, so those builds only bounce the Dock icon.
-// That also keeps the dev instances of other worktrees quiet.
+// Banners for incoming messages: macOS notifications, freedesktop ones on Linux, toasts on
+// Windows. Everything in them comes from the websocket push and what is already loaded, so they
+// cost no request to Teams. On macOS only a bundled app (the installed Crews.app) can post them: a
+// dev build run with cargo has no bundle id, and asking macOS for the notification center without
+// one aborts the process, so those builds only bounce the Dock icon. That also keeps the dev
+// instances of other worktrees quiet.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -262,30 +263,108 @@ mod platform {
     }
 }
 
+// Linux (and the BSDs) through the freedesktop notification server, Windows as toasts. Neither
+// asks an app for permission or needs it bundled, so a cargo build posts them too.
 #[cfg(not(target_os = "macos"))]
 mod platform {
     use std::sync::Mutex;
+    #[cfg(not(windows))]
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use iced::futures::channel::{mpsc, oneshot};
+    use notify_rust::Notification;
 
     use super::Notice;
 
     pub static CLICKS: Mutex<Option<mpsc::Sender<String>>> = Mutex::new(None);
 
     pub fn is_bundled() -> bool {
-        false
+        true
     }
 
     pub fn request_permission() -> oneshot::Receiver<bool> {
-        oneshot::channel().1
+        let (sender, receiver) = oneshot::channel();
+        let _ = sender.send(true);
+        receiver
     }
 
-    pub fn post(_notice: &Notice) {}
+    pub fn post(notice: &Notice) {
+        let notice = notice.clone();
+        // Showing one talks to the notification server, and on Linux waiting for its click blocks
+        std::thread::spawn(move || show(&notice));
+    }
+
+    // The chat or channel goes on the first line: the servers have no subtitle
+    fn text(notice: &Notice) -> String {
+        match &notice.subtitle {
+            Some(subtitle) => format!("{}\n{}", subtitle, notice.body),
+            None => notice.body.clone(),
+        }
+    }
+
+    // Banners still waiting for a click. Each one holds a thread and a D-Bus connection until it's
+    // clicked or dismissed, and servers that keep them in a list can hold them for hours, so past
+    // this many new ones are shown without waiting: they just don't open the chat when clicked.
+    #[cfg(not(windows))]
+    const MAX_WAITING: usize = 20;
+    #[cfg(not(windows))]
+    static WAITING: AtomicUsize = AtomicUsize::new(0);
+
+    #[cfg(not(windows))]
+    fn show(notice: &Notice) {
+        use notify_rust::Hint;
+
+        let wait = WAITING.fetch_add(1, Ordering::Relaxed) < MAX_WAITING;
+        let mut notification = Notification::new();
+        notification
+            .appname("Crews")
+            .summary(&notice.title)
+            // Most servers read the body as markup, and a message can hold < and &
+            .body(&escape_markup(&text(notice)))
+            .icon("crews")
+            .hint(Hint::DesktopEntry("crews".to_string()))
+            .hint(Hint::Category("im.received".to_string()));
+        if wait {
+            // The "default" action is what clicking the banner itself does
+            notification.action("default", "Open");
+        }
+        match notification.show() {
+            Ok(handle) if wait => handle.wait_for_action(|action| {
+                if action == "default"
+                    && let Some(sender) = CLICKS.lock().unwrap().as_mut()
+                {
+                    let _ = sender.try_send(notice.thread_id.clone());
+                }
+            }),
+            Ok(_) => {}
+            Err(e) => eprintln!("Failed to show a notification: {}", e),
+        }
+        WAITING.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    // Windows toasts don't report clicks through notify-rust, and need no escaping
+    #[cfg(windows)]
+    fn show(notice: &Notice) {
+        if let Err(e) = Notification::new().summary(&notice.title).body(&text(notice)).show() {
+            eprintln!("Failed to show a notification: {}", e);
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn escape_markup(text: &str) -> String {
+        text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(all(not(target_os = "macos"), not(windows)))]
+    fn linux_banners_escape_markup() {
+        assert_eq!(platform::escape_markup("a <b> & c"), "a &lt;b&gt; &amp; c");
+    }
     use serde_json::json;
 
     const ME: &str = "me";
