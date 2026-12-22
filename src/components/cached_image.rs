@@ -33,10 +33,8 @@ pub fn ams_image_identifier(url: &str) -> String {
 // Removes the copies sent images were shown from until Teams echoed them back
 pub fn remove_local_previews() {
     let prefix = ams_image_identifier(crate::attachments::LOCAL_PREVIEW_PREFIX);
-    let Ok(entries) = std::fs::read_dir(image_cache_dir()) else {
-        return;
-    };
-    for entry in entries.flatten() {
+    let dirs = [image_cache_dir(), image_cache_dir().join("small")];
+    for entry in dirs.iter().flat_map(std::fs::read_dir).flatten().flatten() {
         if entry.file_name().to_string_lossy().starts_with(&prefix) {
             let _ = std::fs::remove_file(entry.path());
         }
@@ -51,6 +49,58 @@ pub fn cached_image_path(identifier: &str) -> PathBuf {
         .map(|extension| cache_dir.join(format!("{}.{}", identifier, extension)))
         .find(|path| path.exists())
         .unwrap_or_else(|| cache_dir.join(format!("{}.jpeg", identifier)))
+}
+
+// The longest side of the copy of a big picture shown in a message, which is at most 400 points:
+// sharp on a Retina screen up to 150% zoom
+const SMALL_COPY_SIDE: u32 = 1200;
+
+// Big pictures that couldn't be shrunk, so it isn't tried again on every redraw
+static NOT_SHRUNK: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
+
+// The file to show for a picture inside a message. Every picture of the open chat stays decoded,
+// on screen or not, and a 4K one takes 30 MB, so big ones are shown from a smaller copy made the
+// first time. Opening the picture still shows the original.
+pub fn inline_image_path(original: PathBuf, size: (u32, u32)) -> PathBuf {
+    if size.0.max(size.1) <= SMALL_COPY_SIDE || NOT_SHRUNK.lock().unwrap().contains(&original) {
+        return original;
+    }
+    let Some(copy) = small_copy_path(&original) else {
+        return original;
+    };
+    if copy.exists() {
+        return copy;
+    }
+    match write_small_copy(&original, &copy) {
+        Ok(()) => copy,
+        Err(e) => {
+            eprintln!("Failed to shrink a picture: {}", e);
+            NOT_SHRUNK.lock().unwrap().insert(original.clone());
+            original
+        }
+    }
+}
+
+// image-cache/small/<name>.png. A PNG, to keep transparency.
+fn small_copy_path(original: &std::path::Path) -> Option<PathBuf> {
+    let mut name = original.file_name()?.to_os_string();
+    name.push(".png");
+    Some(original.parent()?.join("small").join(name))
+}
+
+fn write_small_copy(original: &std::path::Path, copy: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    // Turned upright like iced does with the original (it reads the EXIF orientation too)
+    let mut decoder = ::image::ImageReader::open(original)?.with_guessed_format()?.into_decoder()?;
+    let orientation = ::image::ImageDecoder::orientation(&mut decoder)?;
+    let mut small = ::image::DynamicImage::from_decoder(decoder)?.thumbnail(SMALL_COPY_SIDE, SMALL_COPY_SIDE);
+    small.apply_orientation(orientation);
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    small.write_to(&mut bytes, ::image::ImageFormat::Png)?;
+    if let Some(dir) = copy.parent() {
+        create_dir_all(dir)?;
+    }
+    write_atomic(copy, bytes.get_ref())?;
+    Ok(())
 }
 
 pub fn save_cached_image(identifier: String, extension: &str, bytes: Bytes) {
@@ -260,5 +310,30 @@ mod tests {
         assert_eq!(next_retry(other, None), Some(Duration::from_secs(30)));
         assert_eq!(next_retry(url, None), Some(Duration::from_secs(600)));
         assert_eq!(next_retry(url, None), None);
+    }
+}
+
+#[cfg(test)]
+mod small_copy_tests {
+    use super::*;
+
+    #[test]
+    fn big_pictures_get_a_small_copy_and_the_rest_dont() {
+        let dir = std::env::temp_dir().join(format!("crews-small-copy-{}", std::process::id()));
+        create_dir_all(&dir).unwrap();
+        let big = dir.join("big.png");
+        ::image::RgbaImage::from_pixel(2400, 1000, ::image::Rgba([10, 20, 30, 128])).save(&big).unwrap();
+
+        let copy = inline_image_path(big.clone(), (2400, 1000));
+        assert_eq!(copy, dir.join("small").join("big.png.png"));
+        let small = ::image::open(&copy).unwrap().to_rgba8();
+        assert_eq!(small.dimensions(), (1200, 500));
+        assert_eq!(small.get_pixel(600, 250).0, [10, 20, 30, 128]);
+
+        assert_eq!(inline_image_path(big.clone(), (1200, 500)), big);
+        let broken = dir.join("broken.png");
+        std::fs::write(&broken, b"not a picture").unwrap();
+        assert_eq!(inline_image_path(broken.clone(), (4000, 4000)), broken);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

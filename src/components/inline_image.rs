@@ -1,28 +1,43 @@
 use crate::Message;
-use crate::components::cached_image::{ams_image_identifier, c_cached_image, cached_image_path};
+use crate::components::cached_image::{ams_image_identifier, c_cached_image, cached_image_path, inline_image_path};
 use crate::widgets::click_area::click_area;
-use iced::{Element, mouse};
-use image::image_dimensions;
+use ::image::image_dimensions;
+use iced::widget::{container, image};
+use iced::{ContentFit, Element, mouse};
 
 // A picture in a message, shown from the image cache and fetched from Teams' media service once
 // it is on screen: the images in a message's HTML and the previews of attached image files.
 // `size_hint` is the size the message gives, used until the image is downloaded.
 pub fn c_inline_image<'a>(url: &str, size_hint: Option<(f32, f32)>) -> Element<'a, Message> {
     let identifier = ams_image_identifier(url);
-    let (width, height) = image_dimensions(cached_image_path(&identifier))
+    let path = cached_image_path(&identifier);
+    let size = image_dimensions(&path).ok();
+    let (width, height) = size
         .map(|(width, height)| (width as f32, height as f32))
-        .ok()
         .or(size_hint)
         .unwrap_or((400.0, 400.0));
     let (width, height) = fit_inline_image(width, height);
 
-    click_area(c_cached_image(
-        identifier.clone(),
-        Message::AuthorizeImage(url.to_string(), identifier.clone()),
-        width,
-        height,
-        8.0,
-    ))
+    let picture = match size {
+        Some(size) => container(
+            image(inline_image_path(path, size))
+                .content_fit(ContentFit::Fill)
+                .width(width)
+                .height(height)
+                .border_radius(8.0),
+        )
+        .into(),
+        // Not downloaded yet, or in a format whose size can't be read
+        None => c_cached_image(
+            identifier.clone(),
+            Message::AuthorizeImage(url.to_string(), identifier.clone()),
+            width,
+            height,
+            8.0,
+        ),
+    };
+
+    click_area(picture)
     .on_press(Message::ExpandImage(identifier, "jpeg".to_string()))
     .interaction(mouse::Interaction::Pointer)
     .into()

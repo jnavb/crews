@@ -2083,7 +2083,7 @@ impl Counter {
                     ))
                 } else if let Some(expanded_image) = &self.expanded_image {
                     Some(centered_overlay(
-                        c_expanded_image(&expanded_image.0, &expanded_image.1),
+                        c_expanded_image(&expanded_image.0, &expanded_image.1, (self.window_width, self.window_height)),
                         (self.window_width, self.window_height),
                         0.94,
                     ))
@@ -3768,6 +3768,8 @@ impl Counter {
             }
             Message::StopExpandImage => {
                 self.expanded_image = None;
+                // The picture is gone from under the mouse without an exit event
+                self.is_in_centered_overlay = false;
                 Task::none()
             }
             Message::SearchTeamsContentChanged(content) => {
