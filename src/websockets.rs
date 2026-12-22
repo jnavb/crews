@@ -138,7 +138,10 @@ pub async fn websockets_subscription(
 
     let client = &*api::CLIENT;
 
-    let res = client.post(url).headers(headers).body(body).send().await?;
+    let res = crate::presence_http::send(&url, |url| {
+        client.post(url).headers(headers.clone()).body(body.clone())
+    })
+    .await?;
 
     if res.status().is_success() {
         Ok(())
