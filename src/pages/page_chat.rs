@@ -11,6 +11,7 @@ use crate::components::new_messages::c_new_messages_below;
 use crate::components::horizontal_line::c_horizontal_line;
 use crate::components::picture_and_status::{c_picture_and_status, c_presence_dot};
 use crate::components::toooltip::{c_tooltip, c_tooltip_shortcut};
+use crate::chat_window;
 use crate::components::chat_message::{MESSAGE_GAP, continues_previous_message};
 use crate::components::{
     cached_image::c_cached_image, chat_message::c_chat_message, message_area::{c_message_area, c_posting_restriction},
@@ -478,6 +479,7 @@ pub fn chat<'a>(
     emoji_picker_message_id: &'a Option<String>,
     highlighted_message_id: &'a Option<String>,
     new_messages_below: usize,
+    chat_pages: usize, // See chat_window
     window_size: &(f32, f32),
     chat_list_width: f32,
 ) -> Element<'a, Message> {
@@ -628,7 +630,10 @@ pub fn chat<'a>(
                 });
 
                 if let Some(conversation) = conversation {
-                    let ordered_conversation: Vec<_> = conversation.iter().rev().cloned().collect();
+                    let laid_out =
+                        chat_window::len(conversation, chat_pages, window_size.1, highlighted_message_id.as_deref());
+                    let ordered_conversation: Vec<_> =
+                        conversation[..laid_out].iter().rev().cloned().collect();
 
                     // The last message actually shown, since some (thread activity) are skipped
                     let mut previous_message: Option<api::Message> = None;
@@ -705,6 +710,9 @@ pub fn chat<'a>(
                                 .scroller_width(4),
                         ))
                         .style(|_, _| theme.stylesheet.scrollable)
+                        // Measured from the bottom, so older messages laid out above don't move
+                        // what I'm reading
+                        .anchor_bottom()
                         .id(Id::new("conversation_column"))
                         .on_scroll(Message::OnScroll),
                     new_messages_below,

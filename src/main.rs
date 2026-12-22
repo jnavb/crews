@@ -15,6 +15,7 @@ mod emoji_usage;
 use draft::{Draft, DraftReply, DraftText, Outgoing, SpanKind};
 mod cards;
 mod channel_history;
+mod chat_window;
 use channel_history::OlderFailed;
 mod chat_list;
 mod components;
@@ -180,6 +181,8 @@ struct Counter {
     zoom: f32,
     chat_list_width: f32,
     scrollbar_scroll: u64,
+    chat_scroll: Option<chat_window::Place>, // Where the open chat was last scrolled to
+    chat_pages: usize, // How many pages of the open chat's messages are laid out, see chat_window
     scrollbar_percentage_scroll: f32,
     new_messages_below: Option<(String, usize)>, // Arrived in this conversation while I was scrolled up
     should_send_typing: bool,
@@ -483,11 +486,11 @@ fn mark_read_task(
     )
 }
 
-// Scrolls to the newest message. A chat scrolls from the top, a channel is anchored at its
-// bottom, and only the one on screen exists.
+// Scrolls to the newest message. Chats and channels are both anchored at the bottom, and only the
+// one on screen exists.
 pub fn snap_to_latest() -> Task<Message> {
     Task::batch([
-        snap_to(Id::new("conversation_column"), RelativeOffset::END),
+        snap_to(Id::new("conversation_column"), RelativeOffset::START),
         snap_to(Id::new("channel_column"), RelativeOffset::START),
     ])
 }
@@ -1085,7 +1088,10 @@ impl Counter {
         }
         let count = self.new_messages_below_count();
         self.new_messages_below = Some((conversation_id.to_string(), count + 1));
-        Task::none()
+        match (&self.page, self.chat_scroll) {
+            (Page::Chat(..), Some(before)) => chat_window::hold_place(before),
+            _ => Task::none(),
+        }
     }
 
     // The open conversation has a message box to write, attach or reply in
@@ -1700,6 +1706,8 @@ impl Counter {
             empty_draft: Draft::new(),
             reply_options: HashMap::new(),
             scrollbar_scroll: 0,
+            chat_scroll: None,
+            chat_pages: 1,
             scrollbar_percentage_scroll: 1.0,
             new_messages_below: None,
             older_pages: channel_history::OlderPages::default(),
@@ -1943,6 +1951,7 @@ impl Counter {
                             &self.emoji_picker_message_id,
                             &self.search_highlight,
                             self.new_messages_below_count(),
+                            self.chat_pages,
                             &(self.window_width, self.window_height),
                             self.chat_list_width,
                         )
@@ -3673,6 +3682,8 @@ impl Counter {
 
                 self.page = Page::Chat(Some(thread_id.clone()), ChatBody::Messages);
                 self.last_opened_chat = Some(thread_id.clone());
+                self.chat_pages = 1;
+                self.chat_scroll = None;
 
                 self.add_users_checked.clear();
                 self.search_users_input_value = "".to_string();
@@ -3708,6 +3719,8 @@ impl Counter {
                 let tenant = self.tenant.clone();
 
                 self.page = Page::Chat(self.last_opened_chat.clone(), ChatBody::Messages);
+                self.chat_pages = 1;
+                self.chat_scroll = None;
 
                 self.add_users_checked.clear();
 
@@ -4546,13 +4559,31 @@ impl Counter {
                 self.snap_to_open()
             }
             Message::OnScroll(viewport) => {
+                // Anchored at the bottom, so the offset is the distance from the bottom
                 let max_scroll = viewport.content_bounds().height - viewport.bounds().height;
-                let scroll = max_scroll - viewport.absolute_offset().y;
-                let percentage_scroll = 1.0 - (scroll / max_scroll);
-                self.scrollbar_percentage_scroll = percentage_scroll;
+                let scroll = viewport.absolute_offset().y;
+                self.scrollbar_percentage_scroll = 1.0 - (scroll / max_scroll);
                 self.scrollbar_scroll = scroll as u64;
+                self.chat_scroll = Some(chat_window::Place {
+                    from_bottom: scroll,
+                    content_height: viewport.content_bounds().height,
+                });
                 if self.is_at_latest() {
                     self.new_messages_below = None;
+                }
+
+                // Lay out older messages before the top is reached
+                if max_scroll - scroll < viewport.bounds().height
+                    && let Page::Chat(Some(chat_id), _) = &self.page
+                    && let Some(messages) = self.chat_conversations.get(chat_id)
+                    && let Some(pages) = chat_window::more_pages(
+                        messages,
+                        self.chat_pages,
+                        self.window_height,
+                        self.search_highlight.as_deref(),
+                    )
+                {
+                    self.chat_pages = pages;
                 }
                 Task::none()
             }
@@ -4979,7 +5010,7 @@ impl Counter {
                             Id::new("conversation_column"),
                             RelativeOffset {
                                 x: 0.0,
-                                y: self.scrollbar_percentage_scroll,
+                                y: 1.0 - self.scrollbar_percentage_scroll,
                             },
                         )
                     }
