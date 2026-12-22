@@ -173,7 +173,7 @@ pub fn c_sidebar<'a>(
         4.0,
     );
 
-    let presence = user_presences.get(&me.id);
+    let presence = user_presences.get(&format!("8:orgid:{}", me.id));
 
     container(
         row![

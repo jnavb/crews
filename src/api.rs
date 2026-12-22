@@ -1972,14 +1972,15 @@ pub async fn set_status(token: &AccessToken, choice: crate::my_status::Choice) -
         }),
     };
 
-    let res = CLIENT
-        .put(url)
-        .bearer_auth(&token.value)
-        .header("x-ms-client-version", TEAMS_CLIENT_VERSION)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+    let res = crate::presence_http::send(url, |url| {
+        CLIENT
+            .put(url)
+            .bearer_auth(&token.value)
+            .header("x-ms-client-version", TEAMS_CLIENT_VERSION)
+            .json(&body)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     if res.status().is_success() {
         Ok(())
     } else {

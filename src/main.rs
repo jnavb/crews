@@ -8,6 +8,7 @@ mod api_types;
 mod attachments;
 mod calendar;
 mod completion;
+mod device_presence;
 mod draft;
 mod message_edit;
 mod my_status;
@@ -25,6 +26,7 @@ mod notifications;
 mod org_boundary;
 mod parsing;
 mod posting;
+mod presence_http;
 mod region;
 mod search;
 mod settings;
@@ -271,6 +273,8 @@ struct Counter {
     all_activities: Vec<api::Message>,
     activities: Vec<api::Message>,
     websockets_connection_info: Option<ConnectionInfo>,
+    activity_reports: device_presence::Reports,
+    presence_subscriptions: HashSet<String>, // MRIs asked for on the current websocket connection
     calendar_events: Vec<api::CalendarEvent>,
     calendar_requested_at: chrono::DateTime<Utc>,
     chats_refreshed_at: Option<Instant>,
@@ -337,7 +341,8 @@ pub enum Message {
     ToggleShowProfile,
     ToggleStatusMenu,
     SetStatus(my_status::Choice),
-    StatusSet(Result<(), String>),
+    ActivityReported(Result<(), String>),
+    StatusSet(my_status::Choice, Result<(), String>),
     ToggleSettings,
     SetAppearance(Appearance),
     PickTheme(style::ThemeName),
@@ -1645,6 +1650,69 @@ impl Counter {
 }
 
 impl Counter {
+    // Tells Teams whether the user is at this Mac, when that changed or the last report is old
+    fn report_activity(&mut self) -> Task<Message> {
+        let Some(info) = &self.websockets_connection_info else {
+            return Task::none();
+        };
+        let endpoint = info.endpoint.clone();
+        let active = device_presence::is_active(self.window_focused);
+        if !self.activity_reports.take_due(active, Instant::now()) {
+            return Task::none();
+        }
+        authed_task(
+            self.access_tokens.clone(),
+            "https://presence.teams.microsoft.com/.default",
+            &self.tenant,
+            move |token| async move { device_presence::report(&token, &endpoint, active).await },
+            Message::ActivityReported,
+        )
+    }
+
+    // Asks for the presence of the user and everyone in their chats, leaving out those already asked
+    // for. Runs when the websocket connects and again when the profile or the chats arrive, since
+    // on a first sign-in the websocket can connect before either is known.
+    fn subscribe_to_presences(&mut self) -> Task<Message> {
+        let Some(ConnectionInfo { endpoint, surl }) = self.websockets_connection_info.clone() else {
+            return Task::none();
+        };
+        let me = (!self.me.id.is_empty()).then(|| format!("8:orgid:{}", self.me.id));
+        let members = self.chats.iter().flat_map(|chat| &chat.members).map(|member| member.mri.clone());
+        let new: HashSet<String> = members
+            .chain(me)
+            .filter(|mri| !self.presence_subscriptions.contains(mri))
+            .collect();
+        if new.is_empty() {
+            return Task::none();
+        }
+
+        let additions: Vec<_> = new
+            .iter()
+            .map(|mri| serde_json::json!({ "mri": mri, "source": "ups" }))
+            .collect();
+        let body = serde_json::json!({
+            "trouterUri": format!("{surl}/unifiedPresenceService"),
+            "shouldPurgePreviousSubscriptions": false,
+            "subscriptionsToAdd": additions,
+            "subscriptionsToRemove": [],
+        })
+        .to_string();
+        self.presence_subscriptions.extend(new);
+
+        authed_task(
+            self.access_tokens.clone(),
+            "https://presence.teams.microsoft.com/.default",
+            &self.tenant,
+            move |token| async move {
+                // Without it there's no presence, but chats still work: no reason to crash
+                if let Err(e) = websockets_subscription(&token, &endpoint, &surl, body).await {
+                    eprintln!("Failed to subscribe to presence: {}", e);
+                }
+            },
+            Message::DoNothing,
+        )
+    }
+
     fn new() -> (Self, Task<Message>) {
         let file_content =
             fs::read_to_string(utils::get_resource_dir().join("emojis.json")).unwrap();
@@ -1710,6 +1778,8 @@ impl Counter {
             settling_navigation: None,
             last_team_channels: HashMap::new(),
             websockets_connection_info: None,
+            activity_reports: device_presence::Reports::default(),
+            presence_subscriptions: HashSet::new(),
             user_presences: HashMap::new(),
             add_users_checked: HashMap::new(),
             expanded_image: None,
@@ -4167,8 +4237,29 @@ impl Counter {
             Message::SetStatus(choice) => {
                 self.show_status_menu = false;
                 self.show_profile = false;
-                // Shown right away. The websocket then sends the status Teams settled on, which is
-                // also what a reset shows
+                authed_task(
+                    self.access_tokens.clone(),
+                    "https://presence.teams.microsoft.com/.default",
+                    &self.tenant,
+                    move |token| async move { api::set_status(&token, choice).await },
+                    move |result| Message::StatusSet(choice, result),
+                )
+            }
+            Message::ActivityReported(result) => {
+                if let Err(e) = result {
+                    eprintln!("Failed to report activity: {}", e);
+                    // Tried again on the next tick
+                    self.activity_reports.reset();
+                }
+                Task::none()
+            }
+            Message::StatusSet(_, Err(e)) => {
+                eprintln!("Failed to set the status: {}", e);
+                Task::none()
+            }
+            Message::StatusSet(choice, Ok(())) => {
+                // Shown once Teams has taken it. The websocket then sends the status Teams settled
+                // on, which is also what a reset shows
                 if let Some(availability) = choice.availability() {
                     let mri = format!("8:orgid:{}", self.me.id);
                     let presence = self.user_presences.entry(mri.clone()).or_insert_with(|| Presence {
@@ -4177,18 +4268,6 @@ impl Counter {
                     });
                     presence.presence.availability = Some(availability.to_string());
                     presence.presence.activity = Some(availability.to_string());
-                }
-                authed_task(
-                    self.access_tokens.clone(),
-                    "https://presence.teams.microsoft.com/.default",
-                    &self.tenant,
-                    move |token| async move { api::set_status(&token, choice).await },
-                    Message::StatusSet,
-                )
-            }
-            Message::StatusSet(result) => {
-                if let Err(e) = result {
-                    eprintln!("Failed to set the status: {}", e);
                 }
                 Task::none()
             }
@@ -4280,7 +4359,7 @@ impl Counter {
                 self.users = user_profiles;
                 self.me = profile;
                 self.drop_chats_with_outside_guests();
-                Task::none()
+                self.subscribe_to_presences()
             }
             Message::GotUserDetails(teams, chats) => {
                 self.teams = teams;
@@ -4294,6 +4373,8 @@ impl Counter {
                     }
                 }
 
+                let presences = self.subscribe_to_presences();
+
                 // For when logging in for the first time
                 if self.page == Page::Chat(None, ChatBody::Messages) {
                     let first_chat = self.chats.get(0).map(|chat| chat.id.clone());
@@ -4305,7 +4386,7 @@ impl Counter {
                         self.last_opened_chat = Some(thread_id.clone());
 
                         let thread_id_clone = thread_id.clone();
-                        return authed_task(
+                        let messages = authed_task(
                             access_tokens_arc,
                             "https://ic3.teams.office.com/.default",
                             &tenant,
@@ -4316,9 +4397,10 @@ impl Counter {
                                 Message::GotChatConversationsFirst(thread_id_clone, result)
                             },
                         );
+                        return Task::batch([presences, messages]);
                     }
                 }
-                Task::none()
+                presences
             }
             // UI initiated
             Message::OpenActivity => {
@@ -5664,51 +5746,11 @@ impl Counter {
 
             // Websockets
             Message::WSConnected(info) => {
-                let access_tokens_arc = self.access_tokens.clone();
-                let tenant = self.tenant.clone();
-
-                // This will be more useful in the future...
-                self.websockets_connection_info = Some(info.clone());
-
-                let surl = info.surl.clone();
-                let endpoint = info.endpoint.clone();
-
-                let mut chat_users = HashSet::new();
-
-                for chat in &self.chats {
-                    for member in &chat.members {
-                        chat_users.insert(member.mri.clone());
-                    }
-                }
-
-                let subscriptions = chat_users
-                    .iter()
-                    .map(|mri| format!(r#"{{"mri":"{}","source":"ups"}}"#, mri))
-                    .collect::<Vec<_>>()
-                    .join(",");
-
-                let body = format!(
-                    r#"{{
-                           "trouterUri":"{}/unifiedPresenceService",
-                           "shouldPurgePreviousSubscriptions":false,
-                           "subscriptionsToAdd":[{}],
-                           "subscriptionsToRemove":[]
-                       }}"#,
-                    surl, subscriptions
-                );
-
-                authed_task(
-                    access_tokens_arc,
-                    "https://presence.teams.microsoft.com/.default",
-                    &tenant,
-                    move |token| async move {
-                        // Without it there's no presence, but chats still work: no reason to crash
-                        if let Err(e) = websockets_subscription(&token, &endpoint, &surl, body).await {
-                            eprintln!("Failed to subscribe to presence: {}", e);
-                        }
-                    },
-                    Message::DoNothing,
-                )
+                self.websockets_connection_info = Some(info);
+                // A new connection starts without subscriptions
+                self.presence_subscriptions.clear();
+                self.activity_reports.reset();
+                Task::batch([self.subscribe_to_presences(), self.report_activity()])
             }
             // Chats and channels outside the organization are left out of the lists, and so
             // is anything the websocket says about them
@@ -6091,13 +6133,14 @@ impl Counter {
                 Task::none()
             }
             Message::CalendarTick => {
+                let activity = self.report_activity();
                 // Wall clock instead of Instant, so a refresh is due right after the Mac wakes up
                 let now = Utc::now();
                 if now - self.calendar_requested_at >= calendar::CALENDAR_REFRESH {
                     self.calendar_requested_at = now;
-                    return calendar_task(self.access_tokens.clone(), &self.tenant);
+                    return Task::batch([activity, calendar_task(self.access_tokens.clone(), &self.tenant)]);
                 }
-                Task::none()
+                activity
             }
             Message::DismissMeetingReminder(key) => {
                 self.dismiss_meeting(key);
