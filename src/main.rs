@@ -27,6 +27,7 @@ mod org_boundary;
 mod parsing;
 mod posting;
 mod presence_http;
+mod read_receipts;
 mod region;
 mod search;
 mod settings;
@@ -51,7 +52,7 @@ use api::{
     AccessToken, Chat, Conversations, DriveFolder, File, Profile, Team, TeamConversations,
     authorize_image, authorize_merged_profile_picture, authorize_profile_picture,
     authorize_team_picture, channel_files_folder, consumption_horizon, conversations,
-    create_org_view_link, calendar_view, learn_region, me, media_service_url, send_message,
+    create_org_view_link, calendar_view, learn_region, read_positions, me, media_service_url, send_message,
     sharepoint_download_file, substrate_search, team_conversations, teams_me, upload_drive_file, upload_image, users,
 };
 use attachments::{DraftAttachments, DraftFile, FileDestination, Pasted};
@@ -274,6 +275,7 @@ struct Counter {
     activities: Vec<api::Message>,
     websockets_connection_info: Option<ConnectionInfo>,
     activity_reports: device_presence::Reports,
+    read_up_to: HashMap<String, read_receipts::ReadUpTo>, // String is the chat id
     presence_subscriptions: HashSet<String>, // MRIs asked for on the current websocket connection
     calendar_events: Vec<api::CalendarEvent>,
     calendar_requested_at: chrono::DateTime<Utc>,
@@ -453,6 +455,8 @@ pub enum Message {
     // Websockets
     WSConnected(ConnectionInfo),
     GotWSMessage(WebsocketMessage),
+    ReadUpdate, // Somebody read a chat
+    GotReadPositions(String, read_receipts::ReadUpTo), // String is the chat id
     GotWSPresences(Presences),
     TypingTimeoutFinished(String, String),
 
@@ -1713,6 +1717,47 @@ impl Counter {
         )
     }
 
+    fn fetch_read_positions(&self, chat_id: String) -> Task<Message> {
+        if chat_id.starts_with("draft:") {
+            return Task::none();
+        }
+        authed_task(
+            self.access_tokens.clone(),
+            "https://ic3.teams.office.com/.default",
+            &self.tenant,
+            move |token| async move {
+                match read_positions(&token, &chat_id).await {
+                    Ok(read) => Some((chat_id, read)),
+                    Err(e) => {
+                        eprintln!("Failed to fetch how far a chat was read: {}", e);
+                        None
+                    }
+                }
+            },
+            |result| match result {
+                Some((chat_id, read)) => Message::GotReadPositions(chat_id, read),
+                None => Message::DoNothing(()),
+            },
+        )
+    }
+
+    // While my last message in the open chat isn't seen yet
+    fn refresh_read_positions(&self) -> Task<Message> {
+        if let Page::Chat(Some(chat_id), _) = &self.page
+            && let Some(chat) = self.chats.iter().find(|chat| &chat.id == chat_id)
+            && let Some(messages) = self.chat_conversations.get(chat_id)
+            && read_receipts::is_waiting(
+                chat,
+                messages,
+                self.read_up_to.get(chat_id).unwrap_or(&HashMap::new()),
+                &format!("8:orgid:{}", self.me.id),
+            )
+        {
+            return self.fetch_read_positions(chat_id.clone());
+        }
+        Task::none()
+    }
+
     fn new() -> (Self, Task<Message>) {
         let file_content =
             fs::read_to_string(utils::get_resource_dir().join("emojis.json")).unwrap();
@@ -1779,6 +1824,7 @@ impl Counter {
             last_team_channels: HashMap::new(),
             websockets_connection_info: None,
             activity_reports: device_presence::Reports::default(),
+            read_up_to: HashMap::new(),
             presence_subscriptions: HashSet::new(),
             user_presences: HashMap::new(),
             add_users_checked: HashMap::new(),
@@ -2013,6 +2059,7 @@ impl Counter {
                             &self.emoji_picker_message_id,
                             &self.search_highlight,
                             self.new_messages_below_count(),
+                            current_chat_id.as_ref().and_then(|chat_id| self.read_up_to.get(chat_id)),
                             &(self.window_width, self.window_height),
                             self.chat_list_width,
                         )
@@ -4197,7 +4244,7 @@ impl Counter {
                     self.settings = settings;
                     self.apply_theme();
                 }
-                Task::batch([read, refetch, self.check_system_appearance()])
+                Task::batch([read, refetch, self.refresh_read_positions(), self.check_system_appearance()])
             }
             Message::ToggleShowProfile => {
                 // We need to hide the other overlays.
@@ -4612,18 +4659,20 @@ impl Counter {
                 }
             },
             Message::GotChatConversations(thread_id, conversations) => {
+                let read = self.fetch_read_positions(thread_id.clone());
                 self.chat_conversations
                     .insert(thread_id, conversations.messages);
                 if self.search_scroll_pending {
-                    search::scroll_to_hit()
+                    Task::batch([read, search::scroll_to_hit()])
                 } else {
-                    Task::none()
+                    read
                 }
             }
             Message::GotChatConversationsFirst(thread_id, conversations) => {
+                let read = self.fetch_read_positions(thread_id.clone());
                 self.chat_conversations
                     .insert(thread_id, conversations.messages);
-                self.snap_to_open()
+                Task::batch([read, self.snap_to_open()])
             }
             Message::OnScroll(viewport) => {
                 let max_scroll = viewport.content_bounds().height - viewport.bounds().height;
@@ -5744,6 +5793,12 @@ impl Counter {
                 Task::none()
             }
 
+            Message::ReadUpdate => self.refresh_read_positions(),
+            Message::GotReadPositions(chat_id, read) => {
+                self.read_up_to.insert(chat_id, read);
+                Task::none()
+            }
+
             // Websockets
             Message::WSConnected(info) => {
                 self.websockets_connection_info = Some(info);
@@ -6133,7 +6188,11 @@ impl Counter {
                 Task::none()
             }
             Message::CalendarTick => {
-                let activity = self.report_activity();
+                let mut activity = self.report_activity();
+                // In case the websocket didn't say so
+                if self.window_focused {
+                    activity = Task::batch([activity, self.refresh_read_positions()]);
+                }
                 // Wall clock instead of Instant, so a refresh is due right after the Mac wakes up
                 let now = Utc::now();
                 if now - self.calendar_requested_at >= calendar::CALENDAR_REFRESH {
@@ -6181,6 +6240,7 @@ impl Counter {
                     WebsocketResponse::Connected(info) => Message::WSConnected(info),
                     WebsocketResponse::Message(value) => Message::GotWSMessage(value),
                     WebsocketResponse::Presences(value) => Message::GotWSPresences(value),
+                    WebsocketResponse::ReadUpdate => Message::ReadUpdate,
                     WebsocketResponse::AuthExpired => Message::AuthExpired,
                     WebsocketResponse::Other(_value) => Message::DoNothing(()),
                 },

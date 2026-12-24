@@ -84,6 +84,7 @@ pub fn c_chat_message<'a>(
     highlighted_message_id: &Option<String>, // Opened from search
     search_emojis_input_value: &String,
     window_size: &(f32, f32),
+    seen: bool, // My last message that everyone else in the chat has read
 ) -> Option<Element<'a, Message>> {
     let kind = MessageKind::of(&message);
     if kind == MessageKind::Hidden {
@@ -511,7 +512,26 @@ pub fn c_chat_message<'a>(
         container(row![])
     };
 
-    let message_container = container(message_row);
+    // Always there, so the tree keeps its shape when the eye moves on
+    let seen: Element<'a, Message> = if seen {
+        let color = theme.colors.demo_text;
+        tooltip(
+            style::icon(theme, "eye.svg")
+                .width(14)
+                .height(14)
+                .style(move |_, _| svg::Style { color: Some(color) }),
+            c_tooltip(theme, if link_authors { "Seen by everyone" } else { "Seen" }),
+            Position::Left,
+        )
+        .into()
+    } else {
+        space().into()
+    };
+    let message_container = container(
+        row![container(message_row).width(Length::Fill), seen]
+            .spacing(4)
+            .align_y(Alignment::End),
+    );
     // Found by its id to scroll it into view
     let message_container = if is_highlighted {
         message_container.id(crate::search::HIGHLIGHT_ID)

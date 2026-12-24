@@ -37,6 +37,8 @@ pub enum WebsocketResponse {
     Connected(ConnectionInfo),
     Message(WebsocketMessage),
     Presences(Presences),
+    // Somebody read a chat
+    ReadUpdate,
     AuthExpired,
     Other(String),
 }
@@ -543,7 +545,10 @@ pub fn connect(
                                     if let Ok(wrapper) = serde_json::from_str::<WebsocketResponseWrapper>(json_content) {
                                         let json_body = wrapper.body;
 
-                                        if let Ok(message_t) = serde_json::from_str(&json_body) {
+                                        if crate::read_receipts::is_update(&json_body) {
+                                            let _ = output.send(WebsocketResponse::ReadUpdate).await;
+                                        }
+                                        else if let Ok(message_t) = serde_json::from_str(&json_body) {
                                             let _ = output.send(WebsocketResponse::Message(message_t)).await;
                                         }
                                         else if let Ok(presences) = serde_json::from_str(&json_body) {

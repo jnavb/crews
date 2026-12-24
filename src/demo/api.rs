@@ -88,6 +88,11 @@ pub async fn fetch_short_profile(_token: &AccessToken, _user_ids: &Vec<String>) 
     Ok(FetchShortProfile { r#type: None, value: Vec::new() })
 }
 
+pub async fn read_positions(_token: &AccessToken, _thread_id: &str) -> Result<crate::read_receipts::ReadUpTo> {
+    // Everyone has read everything
+    Ok(FIXTURES.users.keys().map(|id| (format!("8:orgid:{id}"), u64::MAX)).collect())
+}
+
 pub async fn conversations(_token: &AccessToken, thread_id: &str, message_id: &Option<u64>) -> Result<Conversations> {
     Ok(match message_id {
         Some(message_id) => FIXTURES.conversation_at(thread_id, *message_id),
