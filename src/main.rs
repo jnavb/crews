@@ -24,6 +24,7 @@ mod demo;
 mod message_kind;
 mod notifications;
 mod org_boundary;
+mod outside_names;
 mod parsing;
 mod posting;
 mod presence_http;
@@ -51,7 +52,7 @@ use api::{
     AccessToken, Chat, Conversations, DriveFolder, File, Profile, Team, TeamConversations,
     authorize_image, authorize_merged_profile_picture, authorize_profile_picture,
     authorize_team_picture, channel_files_folder, consumption_horizon, conversations,
-    create_org_view_link, calendar_view, learn_region, me, media_service_url, send_message,
+    create_org_view_link, calendar_view, fetch_federated, learn_region, me, media_service_url, send_message,
     sharepoint_download_file, substrate_search, team_conversations, teams_me, upload_drive_file, upload_image, users,
 };
 use attachments::{DraftAttachments, DraftFile, FileDestination, Pasted};
@@ -274,6 +275,7 @@ struct Counter {
     activities: Vec<api::Message>,
     websockets_connection_info: Option<ConnectionInfo>,
     activity_reports: device_presence::Reports,
+    outside_names_asked: HashSet<String>, // MRIs, see outside_names
     presence_subscriptions: HashSet<String>, // MRIs asked for on the current websocket connection
     calendar_events: Vec<api::CalendarEvent>,
     calendar_requested_at: chrono::DateTime<Utc>,
@@ -442,6 +444,7 @@ pub enum Message {
     // Teams requests
     GotActivities(Vec<api::Message>),
     GotUsers(HashMap<String, Profile>, Profile),
+    GotOutsideNames(Vec<String>, Option<Vec<Profile>>), // The MRIs asked for, None when that failed
     GotUserDetails(Vec<Team>, Vec<Chat>),
     GotCalendarEvents(Option<Vec<api::CalendarEvent>>),
 
@@ -1229,7 +1232,7 @@ impl Counter {
                 .users
                 .values()
                 .filter(is_other)
-                .filter(|profile| !org_boundary::is_outside_guest(profile))
+                .filter(|profile| !org_boundary::is_outside_guest(profile) && !outside_names::is_outside(profile))
                 .collect(),
             _ => Vec::new(),
         }
@@ -1713,6 +1716,38 @@ impl Counter {
         )
     }
 
+    fn look_up_outside_names(&mut self) -> Task<Message> {
+        // Until the directory loads, everyone would look like an outsider
+        if self.users.values().all(outside_names::is_outside) {
+            return Task::none();
+        }
+        let mris = outside_names::missing(&self.chats, &self.users, &self.outside_names_asked);
+        if mris.is_empty() {
+            return Task::none();
+        }
+        self.outside_names_asked.extend(mris.iter().cloned());
+
+        authed_task(
+            self.access_tokens.clone(),
+            "https://api.spaces.skype.com/Authorization.ReadWrite",
+            &self.tenant,
+            move |token| async move {
+                let mut profiles = Vec::new();
+                for some in mris.chunks(50) {
+                    match fetch_federated(&token, some).await {
+                        Ok(found) => profiles.extend(found.into_iter().filter_map(outside_names::profile)),
+                        Err(e) => {
+                            eprintln!("Failed to look up names outside the organization: {}", e);
+                            return (mris, None);
+                        }
+                    }
+                }
+                (mris, Some(profiles))
+            },
+            |(mris, profiles)| Message::GotOutsideNames(mris, profiles),
+        )
+    }
+
     fn new() -> (Self, Task<Message>) {
         let file_content =
             fs::read_to_string(utils::get_resource_dir().join("emojis.json")).unwrap();
@@ -1722,8 +1757,12 @@ impl Counter {
         let access_tokens = Arc::new(RwLock::new(token_store::store().load_all()));
         let teams = get_cache::<Vec<Team>>("teams.json").unwrap_or(Vec::new());
         let mut chats = get_cache::<Vec<Chat>>("chats.json").unwrap_or(Vec::new());
-        let user_profiles =
+        let mut user_profiles =
             get_cache::<HashMap<String, Profile>>("users.json").unwrap_or(HashMap::new());
+        outside_names::add(
+            &mut user_profiles,
+            get_cache::<Vec<Profile>>(outside_names::CACHE_FILE).unwrap_or_default(),
+        );
         chats.retain(|chat| !org_boundary::has_outside_guests(chat, &user_profiles));
         let profile = get_cache::<Profile>("me.json").unwrap_or(Profile::default());
 
@@ -1779,6 +1818,7 @@ impl Counter {
             last_team_channels: HashMap::new(),
             websockets_connection_info: None,
             activity_reports: device_presence::Reports::default(),
+            outside_names_asked: HashSet::new(),
             presence_subscriptions: HashSet::new(),
             user_presences: HashMap::new(),
             add_users_checked: HashMap::new(),
@@ -4356,10 +4396,24 @@ impl Counter {
                 Task::batch(tasks)
             }
             Message::GotUsers(user_profiles, profile) => {
-                self.users = user_profiles;
+                let before = std::mem::replace(&mut self.users, user_profiles);
+                let outside = before.into_values().filter(outside_names::is_outside);
+                outside_names::add(&mut self.users, outside);
                 self.me = profile;
                 self.drop_chats_with_outside_guests();
-                self.subscribe_to_presences()
+                Task::batch([self.subscribe_to_presences(), self.look_up_outside_names()])
+            }
+            Message::GotOutsideNames(_, Some(profiles)) => {
+                outside_names::add(&mut self.users, profiles);
+                let outside: Vec<_> =
+                    self.users.values().filter(|profile| outside_names::is_outside(profile)).collect();
+                save_to_cache(outside_names::CACHE_FILE, &outside);
+                Task::none()
+            }
+            Message::GotOutsideNames(mris, None) => {
+                // Asked for again the next time the chats load
+                self.outside_names_asked.retain(|mri| !mris.contains(mri));
+                Task::none()
             }
             Message::GotUserDetails(teams, chats) => {
                 self.teams = teams;
@@ -4367,13 +4421,14 @@ impl Counter {
                 let drafts = self.chats.drain(..).filter(|chat| chat.id.starts_with("draft:"));
                 self.chats = drafts.chain(chats).collect();
                 self.drop_chats_with_outside_guests();
+                outside_names::forget_strangers(&mut self.users, &self.chats);
                 for message in std::mem::take(&mut self.unnotified) {
                     if self.knows_message_thread(&message) {
                         self.notify(&message);
                     }
                 }
 
-                let presences = self.subscribe_to_presences();
+                let presences = Task::batch([self.subscribe_to_presences(), self.look_up_outside_names()]);
 
                 // For when logging in for the first time
                 if self.page == Page::Chat(None, ChatBody::Messages) {

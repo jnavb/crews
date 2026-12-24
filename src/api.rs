@@ -702,6 +702,45 @@ pub async fn fetch_short_profile(
         Err(error_message.into())
     }
 }
+
+// People of other organizations, by MRI. Those whose organization doesn't share them are left out.
+// Api: Middle tier
+// Scope: https://api.spaces.skype.com/Authorization.ReadWrite
+pub async fn fetch_federated(
+    token: &AccessToken,
+    mris: &[String],
+) -> Result<Vec<ShortProfile>, Box<dyn std::error::Error>> {
+    let url = &format!("{}/beta/users/fetchFederated", region::urls().middle_tier);
+    if LOG_REQUESTS {
+        println!("Log: POST {}", url);
+    }
+
+    let res = CLIENT
+        .post(url)
+        .bearer_auth(&token.value)
+        .query(&[
+            ("isMailAddress", "false"),
+            ("enableGuest", "true"),
+            ("skypeTeamsInfo", "true"),
+            ("canBeSmtpAddress", "false"),
+        ])
+        .json(mris)
+        .send()
+        .await?;
+
+    let status = res.status();
+    // The answer when none of them are shared
+    if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::NO_CONTENT {
+        return Ok(Vec::new());
+    }
+    let body = res.text().await?;
+    if status.is_success() {
+        Ok(parse_json::<FetchShortProfile>(&body)?.value)
+    } else {
+        Err(format!("Status code: {}, Response body: {}", status, body).into())
+    }
+}
+
 // Api: Graph
 // Scope: https://graph.microsoft.com/.default
 pub async fn me(token: &AccessToken) -> Result<Profile, Box<dyn std::error::Error>> {

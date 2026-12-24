@@ -74,15 +74,16 @@ pub fn get_chat_title(chat: &Chat, user_id: &String, users: &HashMap<String, Pro
                 .unwrap_or_else(|| "Unknown User".to_string())
         } else {
             // Group chat
-            let names: Vec<_> = other_members
+            let mut names: Vec<_> = other_members
                 .iter()
-                .map(|member_id| {
-                    users
-                        .get(member_id)
-                        .and_then(|profile| profile.display_name.clone())
-                        .unwrap_or_else(|| "Unknown User".to_string())
-                })
+                .filter_map(|member_id| users.get(member_id)?.display_name.clone())
                 .collect();
+            // Another organization may not share everyone's name
+            match other_members.len() - names.len() {
+                0 => {}
+                _ if names.is_empty() => names.push("Unknown User".to_string()),
+                unknown => names.push(format!("+{unknown}")),
+            }
 
             names.join(", ")
         }
