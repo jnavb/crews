@@ -54,6 +54,7 @@ pub fn c_conversation<'a>(
             highlighted_message_id,
             search_emojis_input_value,
             window_size,
+            false,
         )
     };
 

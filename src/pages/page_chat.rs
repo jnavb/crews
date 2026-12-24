@@ -12,6 +12,7 @@ use crate::components::horizontal_line::c_horizontal_line;
 use crate::components::picture_and_status::{c_picture_and_status, c_presence_dot};
 use crate::components::toooltip::{c_tooltip, c_tooltip_shortcut};
 use crate::chat_window;
+use crate::read_receipts::{self, ReadUpTo};
 use crate::components::chat_message::{MESSAGE_GAP, continues_previous_message};
 use crate::components::{
     cached_image::c_cached_image, chat_message::c_chat_message, message_area::{c_message_area, c_posting_restriction},
@@ -481,6 +482,7 @@ pub fn chat<'a>(
     highlighted_message_id: &'a Option<String>,
     new_messages_below: usize,
     chat_pages: usize, // See chat_window
+    read_up_to: Option<&ReadUpTo>,
     window_size: &(f32, f32),
     chat_list_width: f32,
 ) -> Element<'a, Message> {
@@ -631,6 +633,9 @@ pub fn chat<'a>(
                 });
 
                 if let Some(conversation) = conversation {
+                    let seen = read_up_to.and_then(|read| {
+                        read_receipts::seen(current_chat, conversation, read, &format!("8:orgid:{}", me.id))
+                    });
                     let laid_out =
                         chat_window::len(conversation, chat_pages, window_size.1, highlighted_message_id.as_deref());
                     let ordered_conversation: Vec<_> =
@@ -673,6 +678,7 @@ pub fn chat<'a>(
                             highlighted_message_id,
                             search_emojis_input_value,
                             window_size,
+                            message.id.is_some() && message.id.as_deref() == seen,
                         ) {
                             if new_day && let Some(day) = day {
                                 message_column = message_column
