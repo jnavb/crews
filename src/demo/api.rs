@@ -88,6 +88,10 @@ pub async fn fetch_short_profile(_token: &AccessToken, _user_ids: &Vec<String>) 
     Ok(FetchShortProfile { r#type: None, value: Vec::new() })
 }
 
+pub async fn fetch_federated(_token: &AccessToken, _mris: &[String]) -> Result<Vec<ShortProfile>> {
+    Ok(Vec::new())
+}
+
 pub async fn conversations(_token: &AccessToken, thread_id: &str, message_id: &Option<u64>) -> Result<Conversations> {
     Ok(match message_id {
         Some(message_id) => FIXTURES.conversation_at(thread_id, *message_id),
