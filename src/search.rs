@@ -514,7 +514,7 @@ pub fn message_id(hit: &SearchSource) -> Option<String> {
 
 // The message a search result opened carries this id, see c_chat_message
 pub const HIGHLIGHT_ID: &str = "search_highlight";
-// A chat's messages scroll from the top, a channel's are anchored at the bottom
+// Both are anchored at the bottom
 const CHAT_SCROLLABLE: &str = "conversation_column";
 const CHANNEL_SCROLLABLE: &str = "channel_column";
 
@@ -580,19 +580,17 @@ impl Operation<Option<(&'static str, f32)>> for FindHighlight {
                     message.y - content.y,
                     bounds.height,
                     content.height,
-                    *name == CHANNEL_SCROLLABLE,
                 ),
             ))
         }))
     }
 }
 
-// The scroll offset that puts content at `y` a third down the viewport. A bottom-anchored
-// scrollable counts its offset from the bottom.
-fn hit_offset(y: f32, viewport: f32, content: f32, anchored_bottom: bool) -> f32 {
+// The scroll offset that puts content at `y` a third down the viewport, counted from the bottom
+fn hit_offset(y: f32, viewport: f32, content: f32) -> f32 {
     let max = (content - viewport).max(0.0);
     let from_top = (y - viewport / 3.0).clamp(0.0, max);
-    if anchored_bottom { max - from_top } else { from_top }
+    max - from_top
 }
 
 #[cfg(test)]
@@ -765,16 +763,14 @@ mod tests {
     }
 
     #[test]
-    fn the_hit_lands_a_third_down_from_either_anchor() {
+    fn the_hit_lands_a_third_down() {
         // 1000 tall content in a 300 tall viewport, the message 500 down
-        assert_eq!(hit_offset(500.0, 300.0, 1000.0, false), 400.0);
-        assert_eq!(hit_offset(500.0, 300.0, 1000.0, true), 300.0);
+        assert_eq!(hit_offset(500.0, 300.0, 1000.0), 300.0);
         // Near either end it stops at the edge
-        assert_eq!(hit_offset(50.0, 300.0, 1000.0, false), 0.0);
-        assert_eq!(hit_offset(990.0, 300.0, 1000.0, false), 700.0);
-        assert_eq!(hit_offset(990.0, 300.0, 1000.0, true), 0.0);
+        assert_eq!(hit_offset(50.0, 300.0, 1000.0), 700.0);
+        assert_eq!(hit_offset(990.0, 300.0, 1000.0), 0.0);
         // Everything fits, nothing to scroll
-        assert_eq!(hit_offset(100.0, 300.0, 200.0, false), 0.0);
+        assert_eq!(hit_offset(100.0, 300.0, 200.0), 0.0);
     }
 
     #[test]

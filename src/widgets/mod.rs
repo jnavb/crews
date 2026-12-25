@@ -7,3 +7,4 @@ pub mod resize_handle;
 pub mod selectable_rich_text;
 pub mod selectable_text;
 pub mod viewport;
+pub mod zoom_image;
