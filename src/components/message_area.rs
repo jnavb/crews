@@ -39,7 +39,7 @@ pub fn c_message_area<'a>(
     let has_selection = message_area_content.selection().is_some();
     let completing = completion.is_some();
 
-    let editor = container(
+    let editor = click_area(container(
         text_editor(message_area_content.content())
             .id("message_area")
             .highlight_with::<SpanHighlighter>(message_area_content.highlights(theme), |format, _| *format)
@@ -68,7 +68,9 @@ pub fn c_message_area<'a>(
         background: Some(theme.colors.foreground_alt.into()),
         border: border::rounded(4),
         ..Default::default()
-    });
+    }))
+    .interaction(iced::mouse::Interaction::Text)
+    .on_right_press(|| Message::MessageAreaRightClicked);
     // The @ or : list floats above the message box instead of pushing the conversation up. The
     // editor sits in the overlay even with the list closed: iced keeps widget state by position in
     // the tree, so wrapping it only while the list shows would reset it, focus included.

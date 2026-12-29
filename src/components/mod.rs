@@ -2,6 +2,7 @@ pub mod add_users;
 pub mod cached_image;
 pub mod day_divider;
 pub mod chat_message;
+pub mod context_menu;
 pub mod conversation;
 pub mod emoji_picker;
 pub mod expanded_image;

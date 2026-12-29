@@ -68,7 +68,7 @@ use iced::keyboard::key::Named;
 use iced::widget::scrollable::{AbsoluteOffset, RelativeOffset, Viewport};
 use iced::widget::text_editor::{self, Action, Edit, Motion};
 use iced::{
-    Color, Element, Event, Size, Subscription, Task, Theme, event, keyboard, mouse, window,
+    Color, Element, Event, Point, Size, Subscription, Task, Theme, event, keyboard, mouse, window,
 };
 use pages::app;
 use pages::page_chat::{
@@ -106,6 +106,7 @@ use crate::api::{
 };
 use message_edit::{EditSession, Editable};
 use crate::components::add_users::c_add_users;
+use crate::components::context_menu::{ContextMenu, Target, c_context_menu};
 use crate::components::expanded_image::c_expanded_image;
 use crate::chat_list::chat_list;
 use crate::components::quick_switcher::{AliasEdit, c_quick_switcher, is_inserted_e, switcher_items};
@@ -122,6 +123,7 @@ use crate::pages::page_activity::activity;
 use crate::message_kind::MessageKind;
 use crate::shortcuts::Shortcut;
 use crate::websockets::{WebsocketData, websocket_builder};
+use crate::widgets::context_menu::context_menu_area;
 use crate::widgets::centered_overlay::{centered_overlay, top_centered_overlay};
 use crate::widgets::selectable_text;
 
@@ -232,6 +234,9 @@ struct Counter {
     is_in_emoji_picker: bool,
     is_in_centered_overlay: bool,
     show_more_options: bool,
+    context_menu: Option<ContextMenu>,
+    // The right click on its way to the menu: where, and the link under it
+    right_click: Option<(Point, Option<String>)>,
     show_profile: bool,
     show_status_menu: bool, // The status choices, inside the profile menu
     just_opened_overlay: bool,
@@ -340,6 +345,15 @@ pub enum Message {
     Restore(String, Option<String>),
     EmojiPickerScrollTo(f32),
     CopySelected(Vec<(f32, String)>),
+
+    // Right click menu. A click sends where it was, then what is under it, innermost first
+    RightClicked(Point),
+    LinkRightClicked(String),
+    MessageRightClicked(Box<api::Message>, bool), // Whether it can be replied to
+    MessageAreaRightClicked,
+    OpenContextMenu(Target, Vec<(f32, String)>), // With what is selected in the messages
+    ContextMenuPicked(Box<Message>),
+    CloseContextMenu,
     AddSubject,
     RemoveSubject,
     ToggleShowMoreOptions(String),
@@ -936,6 +950,30 @@ fn post_message_task(
             }
         },
     )
+}
+
+// The selected pieces of the messages, each with its height on the page, as one text
+fn selected_text(selection: Vec<(f32, String)>) -> String {
+    let line_height_min = 18.0;
+    let mut last_y = 0.0;
+
+    let mut selection_string = String::new();
+
+    for (y, word) in selection {
+        if last_y != 0.0 {
+            let height_diff = y - last_y;
+            let newlines = (height_diff / line_height_min).floor() as i32;
+            for _ in 0..newlines {
+                selection_string += "\n"
+            }
+        }
+
+        last_y = y;
+
+        selection_string += &word
+    }
+
+    selection_string
 }
 
 // Only forward the uncaptured events update() handles: every message re-runs view(),
@@ -1853,6 +1891,8 @@ impl Counter {
             all_activities: Vec::new(),
             activities: Vec::new(),
             show_more_options: false,
+            context_menu: None,
+            right_click: None,
             show_profile: false,
             show_status_menu: false,
             just_opened_overlay: false,
@@ -1928,6 +1968,15 @@ impl Counter {
     }
 
     fn view(&self) -> Element<Message> {
+        let menu = self.context_menu.as_ref().map(|menu| {
+            let draft = self.current_draft();
+            let has_text = !draft.text().trim().is_empty();
+            (menu.at, c_context_menu(&self.theme, menu, has_text, draft.selection().is_some()))
+        });
+        context_menu_area(self.window_content(), menu, Message::RightClicked, Message::CloseContextMenu)
+    }
+
+    fn window_content(&self) -> Element<Message> {
         let message_area_height = self.message_area_height();
         //println!("view called");
         //
@@ -3596,6 +3645,19 @@ impl Counter {
                             content_send(content, "- ");
                         }
                     }
+                    MessageAreaAction::Cut | MessageAreaAction::Copy => {
+                        let Some(selection) = selection else {
+                            return focus(Id::new("message_area"));
+                        };
+                        if matches!(action, MessageAreaAction::Cut) {
+                            content.perform(Action::Edit(Edit::Delete));
+                        }
+                        return Task::batch([clipboard::write(selection), focus(Id::new("message_area"))]);
+                    }
+                    MessageAreaAction::Paste => {
+                        return Task::batch([self.handle_message(Message::Paste), focus(Id::new("message_area"))]);
+                    }
+                    MessageAreaAction::SelectAll => content.perform(Action::SelectAll),
                     // Opens the @ list at the cursor, after a space if a word is right before it
                     MessageAreaAction::Mention => {
                         let text = content.text();
@@ -4045,24 +4107,7 @@ impl Counter {
                 AbsoluteOffset { x: None, y: Some(y) },
             ),
             Message::CopySelected(selection) => {
-                let line_height_min = 18.0;
-                let mut last_y = 0.0;
-
-                let mut selection_string = String::new();
-
-                for (y, word) in selection {
-                    if last_y != 0.0 {
-                        let height_diff = y - last_y;
-                        let newlines = (height_diff / line_height_min).floor() as i32;
-                        for _ in 0..newlines {
-                            selection_string += "\n"
-                        }
-                    }
-
-                    last_y = y;
-
-                    selection_string += &word
-                }
+                let selection_string = selected_text(selection);
 
                 // Nothing selected in the messages (e.g. Cmd+C in the text box): leave the clipboard alone
                 if selection_string.is_empty() {
@@ -4070,6 +4115,44 @@ impl Counter {
                 }
 
                 clipboard::write(selection_string)
+            }
+            Message::RightClicked(at) => {
+                self.context_menu = None;
+                self.right_click = Some((at, None));
+                Task::none()
+            }
+            Message::LinkRightClicked(url) => {
+                if let Some((_, link)) = &mut self.right_click {
+                    *link = Some(url);
+                }
+                Task::none()
+            }
+            Message::MessageRightClicked(message, can_reply) => {
+                let can_edit = self.can_post()
+                    && Editable::of(&message, &self.me.id).is_some()
+                    && self.current_conversation_id().is_some_and(|conversation_id| {
+                        self.conversation_messages(&conversation_id).any(|other| other.id == message.id)
+                    });
+                let target = Target::Message { message, can_reply, can_edit };
+                selectable_text::selected(|selected| selected)
+                    .map(move |selected| Message::OpenContextMenu(target.clone(), selected))
+            }
+            Message::MessageAreaRightClicked => {
+                self.handle_message(Message::OpenContextMenu(Target::MessageArea, Vec::new()))
+            }
+            Message::OpenContextMenu(target, selected) => {
+                if let Some((at, link)) = self.right_click.take() {
+                    self.context_menu = Some(ContextMenu { at, target, link, selected: selected_text(selected) });
+                }
+                Task::none()
+            }
+            Message::ContextMenuPicked(message) => {
+                self.context_menu = None;
+                self.handle_message(*message)
+            }
+            Message::CloseContextMenu => {
+                self.context_menu = None;
+                Task::none()
             }
             Message::AddSubject => {
                 self.subject_input_value = Some(String::new());

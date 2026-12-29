@@ -247,6 +247,7 @@ impl Render<'_> {
         let text = selectable_rich_text::<Message, String, iced::Theme, iced::Renderer>(spans)
             .size(size)
             .on_link(Message::LinkClicked)
+            .on_link_right_press(Message::LinkRightClicked)
             .style(move |_| selectable_text::Style {
                 color: None,
                 selection_color,
