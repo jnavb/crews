@@ -1,17 +1,30 @@
 use crate::Message;
-use crate::api::Profile;
+use crate::api::{Emotion, Profile};
 use crate::components::emoji_picker::c_emoji_picker;
 use crate::components::more_options::c_more_options;
 use crate::components::toooltip::c_tooltip;
 use crate::style;
 use crate::types::Emoji;
+use crate::utils;
 use crate::widgets::anchored_overlay::anchored_overlay;
 use crate::widgets::click_area::click_area;
-use iced::widget::{container, row, space, tooltip};
+use iced::widget::{container, row, space, text, tooltip};
 use iced::{Alignment, Element, Padding, border, padding};
 use indexmap::IndexMap;
 
-// Floating bar (edit, reply, react, more) drawn over the top right of a hovered message
+// One click away, by their Teams names
+const QUICK_REACTIONS: [(&str, &str); 4] =
+    [("like", "Like"), ("heart", "Heart"), ("laugh", "Laugh"), ("surprised", "Surprised")];
+
+// My reaction with this emoji, in any skin tone
+fn my_reaction<'a>(message: &'a crate::api::Message, key: &str, me: &Profile) -> Option<&'a Emotion> {
+    let mri = format!("8:orgid:{}", me.id);
+    message.properties.as_ref()?.emotions.as_ref()?.iter().find(|reaction| {
+        utils::strip_skin_tone_key(&reaction.key) == key && reaction.users.iter().any(|user| user.mri == mri)
+    })
+}
+
+// Floating bar (quick reactions, react, edit, reply, more) drawn over the top right of a hovered message
 pub fn c_message_actions<'a>(
     theme: &'a style::Theme,
     message: &crate::api::Message,
@@ -31,41 +44,46 @@ pub fn c_message_actions<'a>(
 
     let mut actions_row = row![].align_y(Alignment::Center);
 
-    if message.from.clone().unwrap_or("none".to_string()) == format!("8:orgid:{}", me.id) {
-        actions_row = actions_row.push(
-            tooltip(
-                style::icon(theme, "pencil.svg")
-                    .width(17)
-                    .height(17),
-                c_tooltip(theme, "Edit"),
-                tooltip::Position::Top,
-            )
-            .gap(3),
-        );
-        actions_row = actions_row.push(space().width(6));
-    }
-
-    if can_reply {
+    for (key, label) in QUICK_REACTIONS {
+        let Some(emoji) = emoji_map.get(key) else {
+            continue;
+        };
+        // A second click takes it back
+        let mine = my_reaction(message, key, me);
+        let pressed = match mine {
+            Some(reaction) => Message::EmotionClicked(message_id.clone(), reaction.clone()),
+            None => Message::EmojiPickerReaction(
+                key.to_string(),
+                emoji.unicode.clone(),
+                message_id.clone(),
+                thread_id.clone(),
+            ),
+        };
+        let mine = mine.is_some();
         actions_row = actions_row.push(
             tooltip(
                 click_area(
-                    style::icon(theme, "reply.svg")
-                        .width(21)
-                        .height(21),
+                    container(text(emoji.unicode.clone()).font(style::EMOJI_FONT).size(17))
+                        .padding([0, 4])
+                        .style(move |_| container::Style {
+                            background: mine.then(|| theme.colors.foreground_button_nobg_selected.into()),
+                            border: border::rounded(4),
+                            ..Default::default()
+                        }),
                 )
-                .on_press(Message::Reply(crate::draft::DraftReply::of(&message))),
-                c_tooltip(theme, "Reply"),
+                .on_press(pressed),
+                c_tooltip(theme, label),
                 tooltip::Position::Top,
             )
             .gap(3),
         );
-        actions_row = actions_row.push(space().width(6));
     }
+    actions_row = actions_row.push(space().width(6));
 
     actions_row = actions_row.push({
         let content = tooltip(
             click_area(
-                style::icon(theme, "plus.svg")
+                style::icon(theme, "smile-plus.svg")
                     .width(21)
                     .height(21),
             )
@@ -103,6 +121,40 @@ pub fn c_message_actions<'a>(
     });
 
     actions_row = actions_row.push(space().width(6));
+
+    if message.from.clone().unwrap_or("none".to_string()) == format!("8:orgid:{}", me.id) {
+        actions_row = actions_row.push(
+            tooltip(
+                click_area(
+                    style::icon(theme, "pencil.svg")
+                        .width(17)
+                        .height(17),
+                )
+                .on_press(Message::EditMessage(message_id.clone())),
+                c_tooltip(theme, "Edit"),
+                tooltip::Position::Top,
+            )
+            .gap(3),
+        );
+        actions_row = actions_row.push(space().width(6));
+    }
+
+    if can_reply {
+        actions_row = actions_row.push(
+            tooltip(
+                click_area(
+                    style::icon(theme, "quote.svg")
+                        .width(21)
+                        .height(21),
+                )
+                .on_press(Message::Reply(crate::draft::DraftReply::of(&message))),
+                c_tooltip(theme, "Reply with quote"),
+                tooltip::Position::Top,
+            )
+            .gap(3),
+        );
+        actions_row = actions_row.push(space().width(6));
+    }
 
     actions_row = actions_row.push({
         let content = tooltip(

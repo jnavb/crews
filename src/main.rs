@@ -5326,9 +5326,8 @@ impl Counter {
                 if let Some(message) = if thread_id.ends_with("@thread.tacv2") {
                     self.team_conversations
                         .get_mut(&thread_id)
-                        .unwrap()
-                        .reply_chains
-                        .iter_mut()
+                        .into_iter()
+                        .flat_map(|team| team.reply_chains.iter_mut())
                         .find_map(|conversation| {
                             conversation
                                 .messages
@@ -5338,21 +5337,19 @@ impl Counter {
                 } else {
                     self.chat_conversations
                         .get_mut(&thread_id)
-                        .unwrap()
-                        .iter_mut()
+                        .into_iter()
+                        .flatten()
                         .find(|message| message.id.as_ref().unwrap() == &message_id)
                 } {
                     if let Some(properties) = message.properties.as_mut() {
-                        if let Some(emotions) = properties.emotions.as_mut() {
-                            emotions.push(Emotion {
-                                key: emoji_id,
-                                users: vec![EmotionUser {
-                                    mri: format!("8:orgid:{}", self.me.id.clone()),
-                                    time: time as u64,
-                                    value: "".to_string(),
-                                }],
-                            });
-                        }
+                        properties.emotions.get_or_insert_default().push(Emotion {
+                            key: emoji_id,
+                            users: vec![EmotionUser {
+                                mri: format!("8:orgid:{}", self.me.id.clone()),
+                                time: time as u64,
+                                value: "".to_string(),
+                            }],
+                        });
                     }
                 };
 

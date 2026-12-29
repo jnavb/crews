@@ -446,7 +446,7 @@ pub fn c_chat_message<'a>(
             let content = tooltip(
                 click_area(
                     container(
-                        style::icon(theme, "plus.svg")
+                        style::icon(theme, "smile-plus.svg")
                             .width(16)
                             .height(16),
                     )
