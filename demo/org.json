@@ -348,6 +348,19 @@
           "html": "<p>Yes, 10:00 works.</p>"
         }
       ]
+    },
+    {
+      "key": "notes",
+      "members": [
+        "sam"
+      ],
+      "messages": [
+        {
+          "from": "sam",
+          "ago": 1500,
+          "html": "<p>Ask Lena about the beta ring numbers before the review</p>"
+        }
+      ]
     }
   ],
   "teams": [

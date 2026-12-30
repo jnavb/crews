@@ -5,6 +5,7 @@ use std::str::FromStr;
 use crate::Message;
 use crate::api::{self, Channel, Chat, Profile, Team};
 use crate::posting;
+use crate::self_chat;
 use crate::chat_list::{ChatList, ChatListEntry, chat_list, is_unread_channel};
 use crate::components::day_divider::c_day_divider;
 use crate::components::new_messages::c_new_messages_below;
@@ -51,6 +52,8 @@ fn other_member_presence<'p>(
 pub fn get_chat_title(chat: &Chat, user_id: &String, users: &HashMap<String, Profile>) -> String {
     if let Some(chat_title) = &chat.title {
         chat_title.clone()
+    } else if self_chat::is_self_chat(chat) {
+        self_chat::title(users.get(user_id).and_then(|me| me.display_name.as_deref()))
     } else {
         // Filter out the current user
         let other_members: Vec<_> = chat
@@ -113,7 +116,8 @@ fn get_chat_picture<'a>(
             .iter()
             .filter_map(|member| {
                 let member_id = member.mri.strip_prefix("8:orgid:").unwrap_or(&member.mri);
-                if member_id != user_id {
+                // Mine only in the chat with myself
+                if member_id != user_id || self_chat::is_self_chat(chat) {
                     users
                         .get(member_id)
                         .and_then(|profile| profile.display_name.clone())
@@ -538,6 +542,40 @@ pub fn chat<'a>(
             tooltip(button, c_tooltip(theme, tooltip_text), tooltip::Position::Bottom)
         };
 
+        // Nobody to call, list or add in the chat with myself
+        let actions = (!self_chat::is_self_chat(current_chat)).then(|| {
+            container(
+                row![
+                    call_button("phone.svg", "Call in Teams", false),
+                    call_button("video.svg", "Video Call in Teams", true),
+                    tooltip(
+                        click_area(
+                            style::icon(theme, "users-round.svg")
+                                .width(19)
+                                .height(19)
+                        )
+                        .on_press(Message::ToggleShowChatMembers)
+                        .interaction(iced::mouse::Interaction::Pointer),
+                        c_tooltip_shortcut(theme, "Show Member List", "⌘."),
+                        tooltip::Position::Bottom
+                    ),
+                    tooltip(
+                        click_area(
+                            style::icon(theme, "user-round-plus.svg")
+                                .width(19)
+                                .height(19)
+                        )
+                        .on_press(Message::ToggleShowChatAdd)
+                        .interaction(iced::mouse::Interaction::Pointer),
+                        c_tooltip(theme, "Add Users to DM"),
+                        tooltip::Position::Bottom
+                    ),
+                ]
+                .spacing(14)
+            )
+            .align_right(Length::Fill)
+        });
+
         // Chat page title
 
         let title_row = row![
@@ -572,37 +610,8 @@ pub fn chat<'a>(
             } else {
                 row![]
             },
-            container(
-                row![
-                    call_button("phone.svg", "Call in Teams", false),
-                    call_button("video.svg", "Video Call in Teams", true),
-                    tooltip(
-                        click_area(
-                            style::icon(theme, "users-round.svg")
-                                .width(19)
-                                .height(19)
-                        )
-                        .on_press(Message::ToggleShowChatMembers)
-                        .interaction(iced::mouse::Interaction::Pointer),
-                        c_tooltip_shortcut(theme, "Show Member List", "⌘."),
-                        tooltip::Position::Bottom
-                    ),
-                    tooltip(
-                        click_area(
-                            style::icon(theme, "user-round-plus.svg")
-                                .width(19)
-                                .height(19)
-                        )
-                        .on_press(Message::ToggleShowChatAdd)
-                        .interaction(iced::mouse::Interaction::Pointer),
-                        c_tooltip(theme, "Add Users to DM"),
-                        tooltip::Position::Bottom
-                    ),
-                ]
-                .spacing(14)
-            )
-            .align_right(Length::Fill)
         ]
+        .push(actions)
         .padding(Padding {
             top: 10.0,
             right: 30.0,

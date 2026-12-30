@@ -560,6 +560,27 @@ pub async fn conversations(
     }
 }
 
+// The conversation's newest message, None in one nothing was written in yet
+// Api: Emea v1
+// Scope: https://ic3.teams.office.com/.default
+pub async fn last_message(
+    token: &AccessToken,
+    thread_id: &str,
+) -> Result<Option<Message>, Box<dyn std::error::Error>> {
+    let url = format!("{}/v1/users/ME/conversations/{}", region::urls().chat_service, thread_id);
+
+    if LOG_REQUESTS {
+        println!("Log: GET {}", url);
+    }
+
+    let res = CLIENT.get(url).bearer_auth(&token.value).send().await?;
+    if !res.status().is_success() {
+        return Err(format!("Status code: {}", res.status()).into());
+    }
+    let mut conversation = parse_json::<Value>(&res.text().await?)?;
+    Ok(serde_json::from_value(conversation["lastMessage"].take()).ok())
+}
+
 // Api: Emea v1
 // Scope: https://ic3.teams.office.com/.default
 pub async fn message_property(

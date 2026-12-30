@@ -109,7 +109,7 @@ pub enum FileDestination {
 
 impl FileDestination {
     pub fn for_chat(conversation_id: &str) -> Self {
-        if conversation_id == "48:notes" {
+        if conversation_id == crate::self_chat::ID {
             FileDestination::SelfChat
         } else {
             FileDestination::Chat
