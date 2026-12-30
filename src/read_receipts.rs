@@ -65,6 +65,8 @@ pub fn seen<'a>(chat: &Chat, messages: &'a [Message], read: &ReadUpTo, my_mri: &
 pub fn is_waiting(chat: &Chat, messages: &[Message], read: &ReadUpTo, my_mri: &str) -> bool {
     let newest = messages.iter().find(|message| is_mine(message, my_mri));
     chat.members.len() <= MAX_MEMBERS
+        // Nobody to wait for in the chat with myself
+        && chat.members.iter().any(|member| member.mri != my_mri)
         && newest.is_some_and(|newest| newest.id.as_deref() != seen(chat, messages, read, my_mri))
 }
 
@@ -111,6 +113,7 @@ mod tests {
         assert_eq!(seen(&chat, &messages, &read(&[("me", 99)]), ME), None);
         assert!(is_waiting(&chat, &messages, &read(&[("ann", 30)]), ME));
         assert!(!is_waiting(&chat, &messages, &read(&[("ann", 40)]), ME));
+        assert!(!is_waiting(&self::chat(&["me"]), &messages, &read(&[]), ME));
     }
 
     #[test]
