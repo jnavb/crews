@@ -7,7 +7,7 @@ use crate::style::{self, Theme};
 use iced::Font;
 use iced::advanced::text::highlighter::{self, Highlighter};
 use iced::font::{Style as FontStyle, Weight};
-use iced::widget::text_editor::{Action, Content, Cursor, Edit, Position};
+use iced::widget::text_editor::{Action, Content, Cursor, Edit, Motion, Position};
 use linkify::{LinkFinder, LinkKind};
 use std::ops::{Deref, Range};
 use std::sync::Arc;
@@ -167,6 +167,24 @@ impl Draft {
                 return;
             }
         }
+        if self.content.selection().is_none() {
+            let cursor = self.cursor_offset();
+            let block = self.code_block_at(cursor).map(|index| (index, self.spans[index].range.clone()));
+            match (&action, block) {
+                // The Enter many type after ``` out of habit: the block is open already
+                (Action::Edit(Edit::Enter), Some((_, block))) if block.is_empty() && self.before_markdown.is_some() => {
+                    self.before_markdown = None;
+                    return;
+                }
+                // Backspace at the start of a block makes it plain text again
+                (Action::Edit(Edit::Backspace), Some((index, block))) if block.start == cursor => {
+                    self.force_checkpoint();
+                    self.spans.remove(index);
+                    return;
+                }
+                _ => {}
+            }
+        }
         // A word typed, or a run of deletions, is one undo step; anything else is one of its own
         let kind = match action {
             Action::Edit(Edit::Insert(char)) => Some(EditKind::Typing { after_space: char.is_whitespace() }),
@@ -290,6 +308,96 @@ impl Draft {
         true
     }
 
+    // Typing ``` at the start of a line opens a code block there, and at the end of a block closes it
+    fn code_fence(&mut self) -> bool {
+        let text = self.text();
+        let cursor = self.cursor_offset();
+        let line_start = text[..cursor].rfind('\n').map_or(0, |index| index + 1);
+        if !text[line_start..cursor].ends_with("```") {
+            return false;
+        }
+        let fence = cursor - 3..cursor;
+        if let Some(index) = self.code_block_at(cursor) {
+            let block = self.spans[index].range.clone();
+            if block.end != cursor || text[block.start..fence.start].trim().is_empty() {
+                return false;
+            }
+            self.force_checkpoint();
+            let snapshot = (self.to_text(), cursor);
+            // On a line of its own, the line goes too
+            let start = if fence.start == line_start { line_start - 1 } else { fence.start };
+            self.clear(start..fence.end);
+            self.leave_code_block();
+            self.before_markdown = Some(snapshot);
+            return true;
+        }
+        let literal = self.spans.iter().any(|span| {
+            matches!(span.kind, SpanKind::InlineCode | SpanKind::Literal)
+                && span.range.start < fence.end
+                && fence.start < span.range.end
+        });
+        if literal || !text[line_start..fence.start].trim().is_empty() {
+            return false;
+        }
+        self.checkpoint_as_literal(fence);
+        self.clear(line_start..cursor);
+        self.spans.push(Span { range: line_start..line_start, kind: SpanKind::CodeBlock });
+        let text = self.text();
+        normalize(&mut self.spans, &text);
+        self.move_cursor(line_start);
+        true
+    }
+
+    // The cursor goes from a code block to the line below it, added when there's none
+    fn leave_code_block(&mut self) {
+        let Some(index) = self.code_block_at(self.cursor_offset()) else {
+            return;
+        };
+        let block = self.spans[index].range.clone();
+        if block.end == self.text().len() {
+            self.move_cursor(block.end);
+            self.edit(Action::Edit(Edit::Enter));
+            // The block grew with the line
+            self.spans.retain(|span| !(span.kind == SpanKind::CodeBlock && span.range.start == block.start));
+            self.spans.push(Span { range: block.clone(), kind: SpanKind::CodeBlock });
+            let text = self.text();
+            normalize(&mut self.spans, &text);
+        }
+        self.move_cursor(block.end + 1);
+    }
+
+    // The down arrow. At the end of a code block with nothing below, it goes on to a new line there.
+    pub fn move_down(&mut self) {
+        let cursor = self.cursor_offset();
+        let at_end = self.content.selection().is_none()
+            && cursor == self.text().len()
+            && self.code_block_at(cursor).is_some();
+        if at_end {
+            self.force_checkpoint();
+            self.typing.clear();
+            self.before_markdown = None;
+            self.leave_code_block();
+            return;
+        }
+        let before = self.content.cursor().position;
+        self.perform(Action::Move(Motion::Down));
+        // From the middle of the last line, first to its end
+        if self.content.cursor().position == before && self.in_code_block() {
+            self.perform(Action::Move(Motion::End));
+        }
+    }
+
+    // The lines of each code block, for the box drawn behind them
+    pub fn code_block_lines(&self) -> Vec<Range<usize>> {
+        let text = self.text();
+        let line = |at: usize| text[..at].matches('\n').count();
+        self.spans
+            .iter()
+            .filter(|span| span.kind == SpanKind::CodeBlock)
+            .map(|span| line(span.range.start)..line(span.range.end) + 1)
+            .collect()
+    }
+
     // Deletes the text in the range, if there's any
     fn clear(&mut self, range: Range<usize>) {
         if range.is_empty() {
@@ -410,6 +518,9 @@ impl Draft {
     // Typed markdown becomes the style as its closing marker is typed: *italic* or _italic_,
     // **bold**, ~~strikethrough~~ and `code`, not in code
     fn apply_markdown(&mut self, marker: char) {
+        if marker == '`' && self.code_fence() {
+            return;
+        }
         let text = self.text();
         let cursor = self.cursor_offset();
         let line_start = text[..cursor].rfind('\n').map_or(0, |index| index + 1);
@@ -1441,7 +1552,7 @@ mod tests {
 
     #[test]
     fn markdown_that_does_not_start_a_word_stays_as_typed() {
-        for text in ["2 * 3 * 4", "snake_case_name", "a* b*", "*a *", "**", "```\n*a*", "a**b**"] {
+        for text in ["2 * 3 * 4", "snake_case_name", "a* b*", "*a *", "**", "a**b**"] {
             let draft = typed(text);
             assert_eq!(draft.text(), text);
             assert!(draft.spans().is_empty(), "{text}");
@@ -1500,7 +1611,7 @@ mod tests {
         // Markdown inside code stays as typed
         let draft = typed("`x *y*`");
         assert_eq!(styled(&draft), vec![("x *y*".to_string(), SpanKind::InlineCode)]);
-        for text in ["a`b`", "``", "```"] {
+        for text in ["a`b`", "``", "a ```"] {
             assert!(typed(text).spans().is_empty(), "{text}");
         }
     }
@@ -1557,10 +1668,56 @@ mod tests {
         type_text(&mut draft, "x");
         shift_enter(&mut draft);
         type_text(&mut draft, "```");
-        shift_enter(&mut draft);
         type_text(&mut draft, "after");
         assert_eq!(draft.text(), "x\nafter");
         assert_eq!(styled(&draft), vec![("x".to_string(), SpanKind::CodeBlock)]);
+    }
+
+    #[test]
+    fn a_fence_opens_and_closes_a_code_block_as_it_is_typed() {
+        let code = |text: &str| vec![(text.to_string(), SpanKind::CodeBlock)];
+        let draft = typed("```ls -la``` ok");
+        assert_eq!(draft.text(), "ls -la\n ok");
+        assert_eq!(styled(&draft), code("ls -la"));
+
+        // Six in a row aren't an empty block, and Backspace gives the markers back
+        assert_eq!(typed("``````").text(), "```");
+        let mut draft = typed("```");
+        assert_eq!((draft.text().as_str(), styled(&draft)), ("", code("")));
+        draft.perform(Action::Edit(Edit::Backspace));
+        assert_eq!(draft.text(), "```");
+        assert!(sent(&draft).contains("```"), "{}", sent(&draft));
+        let mut draft = typed("```x```");
+        draft.perform(Action::Edit(Edit::Backspace));
+        assert_eq!((draft.text().as_str(), styled(&draft)), ("x```", code("x```")));
+    }
+
+    #[test]
+    fn the_down_arrow_leaves_a_code_block_at_the_end() {
+        let mut draft = typed("```one");
+        shift_enter(&mut draft);
+        type_text(&mut draft, "two");
+        move_to(&mut draft, 5);
+        draft.move_down();
+        assert_eq!((draft.text().as_str(), draft.cursor_offset()), ("one\ntwo", 7));
+        draft.move_down();
+        type_text(&mut draft, "after");
+        assert_eq!(draft.text(), "one\ntwo\nafter");
+        assert_eq!(styled(&draft), vec![("one\ntwo".to_string(), SpanKind::CodeBlock)]);
+        assert_eq!(draft.code_block_lines(), vec![0..2]);
+        // With a line below it just goes there
+        move_to(&mut draft, 7);
+        draft.move_down();
+        assert_eq!((draft.text().as_str(), draft.in_code_block()), ("one\ntwo\nafter", false));
+    }
+
+    #[test]
+    fn backspace_at_the_start_of_a_code_block_makes_it_plain() {
+        let mut draft = typed("```x");
+        move_to(&mut draft, 0);
+        draft.perform(Action::Edit(Edit::Backspace));
+        assert_eq!(draft.text(), "x");
+        assert!(draft.spans().is_empty());
     }
 
     #[test]

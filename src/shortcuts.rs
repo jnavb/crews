@@ -106,6 +106,8 @@ pub const SHORTCUTS_HELP: &[(&str, &[(&str, &str)])] = &[
             ("⌘U", "Attach files"),
             ("⌘V", "Paste text or images"),
             ("⇧↵", "New line"),
+            ("```", "Code block, ↓ at its end leaves it"),
+            ("⌘↵", "Send, also from a code block"),
         ],
     ),
 ];

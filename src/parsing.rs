@@ -167,17 +167,34 @@ pub fn parse_message_markdown(text: String) -> String {
 
     // Preparse
 
-    for line in text.lines() {
+    let lines: Vec<&str> = text.lines().collect();
+    for (index, &line) in lines.iter().enumerate() {
         if line.is_empty() && !in_code_block {
             // The leading newline keeps it its own paragraph instead of joining the line above
             processed.push_str(&format!("\n{BLANK_LINE}\n\n"));
         } else if line.starts_with("- ") && line != "- " {
             processed.push_str(&format!("{}\n", line));
             in_list_block = true;
-        } else if line.starts_with("```") && !in_code_block {
-            processed.push_str("```\n");
-            in_code_block = true;
-        } else if line == "```" && in_code_block {
+        } else if let Some(rest) = line.strip_prefix("```").filter(|_| !in_code_block) {
+            let rest = rest.trim();
+            if let Some(code) = rest.strip_suffix("```").map(str::trim).filter(|code| !code.is_empty()) {
+                // ```code``` on one line
+                processed.push_str(&format!("```\n{code}\n```\n"));
+            } else if lines[index + 1..].iter().all(|line| line.trim_matches(['`', ' ']).is_empty()) && rest.trim_matches('`').is_empty() {
+                // Nothing in it: an empty box says less than what was typed
+                processed.push_str(&format!("\n{}\n\n", line.replace('`', "\\`")));
+            } else {
+                processed.push_str("```\n");
+                // One word there names the language, unless there's no code after it
+                if rest.contains(' ') || index + 1 == lines.len() {
+                    processed.push_str(&format!("{rest}\n"));
+                }
+                in_code_block = true;
+            }
+        } else if let Some(code) = line.trim_end().strip_suffix("```").filter(|_| in_code_block) {
+            if !code.trim().is_empty() {
+                processed.push_str(&format!("{code}\n"));
+            }
             processed.push_str("```\n");
             in_code_block = false;
         } else {
@@ -843,7 +860,19 @@ pub fn message_plain_text(message: &crate::api::Message) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, Flow, Quote, collapse_whitespace, parse_dimension, quote_kind};
+    use super::{Block, Flow, Quote, collapse_whitespace, parse_dimension, parse_message_markdown, quote_kind};
+
+    #[test]
+    fn fences_keep_their_code() {
+        let html = |text: &str| parse_message_markdown(text.to_string());
+        for text in ["```ls -la```", "```\nls -la\n```", "```sh\nls -la\n```", "```ls -la\n```", "```\nls -la```", "```ls -la"] {
+            assert!(html(text).contains("<pre><code>ls -la\n</code></pre>"), "{text}: {}", html(text));
+        }
+        for text in ["```", "```\n```", "``````"] {
+            assert!(!html(text).contains("<pre") && html(text).contains("```"), "{text}: {}", html(text));
+        }
+        assert!(html("```a```\nafter").contains("<p>after</p>"));
+    }
 
     #[test]
     fn typed_html_is_sent_as_text() {

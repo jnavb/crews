@@ -301,6 +301,7 @@ pub enum Message {
     // UI interactions
     MessageAreaEdit(text_editor::Action),
     MessageAreaEnter,
+    MessageAreaSend,
     MessageAreaArrow(isize),
     CompletionMove(isize),
     CompletionAccept(Option<usize>), // The item clicked, None for the selected one
@@ -3373,7 +3374,14 @@ impl Counter {
                 self.refresh_stale_completion();
                 if self.current_completion().is_some() {
                     self.handle_message(Message::CompletionAccept(None))
-                } else if self.current_edit().is_some() {
+                } else if self.current_draft().in_code_block() {
+                    self.handle_message(Message::MessageAreaEdit(Action::Edit(Edit::Enter)))
+                } else {
+                    self.handle_message(Message::MessageAreaSend)
+                }
+            }
+            Message::MessageAreaSend => {
+                if self.current_edit().is_some() {
                     self.save_edit()
                 } else {
                     self.post_current_draft()
@@ -3393,7 +3401,11 @@ impl Counter {
                     return task;
                 }
                 if let Some(draft) = self.current_draft_mut() {
-                    draft.perform(Action::Move(if step < 0 { Motion::Up } else { Motion::Down }));
+                    if step < 0 {
+                        draft.perform(Action::Move(Motion::Up));
+                    } else {
+                        draft.move_down();
+                    }
                 }
                 Task::none()
             }
@@ -3468,7 +3480,7 @@ impl Counter {
                 };
 
                 match action {
-                    // Plain Enter sends (see message_area_key_binding), so this is Shift+Enter: continue lists
+                    // Plain Enter sends outside of code (see MessageAreaEnter), so this is Shift+Enter: continue lists
                     // A code block keeps its lines as typed
                     Action::Edit(Edit::Enter) if message_area_content.in_code_block() => {
                         message_area_content.perform(action);
