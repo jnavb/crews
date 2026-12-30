@@ -22,6 +22,7 @@ mod chat_list;
 mod components;
 #[cfg(feature = "demo")]
 mod demo;
+mod mcp;
 mod message_kind;
 mod notifications;
 mod org_boundary;
@@ -6331,6 +6332,11 @@ pub fn main() -> iced::Result {
     utils::migrate_legacy_dirs();
     #[cfg(feature = "demo")]
     demo::prepare();
+    // For an AI assistant to start, instead of the window
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        mcp::run();
+        return Ok(());
+    }
     iced::application(Counter::new, Counter::update, Counter::view)
         .window(window::Settings {
             size: Size {
