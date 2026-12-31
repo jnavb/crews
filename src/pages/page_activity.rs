@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
 use crate::Message;
+use crate::websockets::Presence;
+use crate::message_hover::MessageHover;
 use crate::api;
 use crate::api::Profile;
 use crate::components::conversation::c_conversation;
@@ -23,8 +25,9 @@ pub fn activity<'a>(
     search_emojis_input_value: &String,
     emoji_map: &'a IndexMap<String, Emoji>,
     users: &'a HashMap<String, Profile>,
+    user_presences: &HashMap<String, Presence>,
     me: &'a Profile,
-    message_options: &HashMap<String, bool>,
+    message_hover: &MessageHover,
     show_more_options: &bool,
     more_menu_message_id: &Option<String>,
     show_message_emoji_picker: &bool,
@@ -63,8 +66,10 @@ pub fn activity<'a>(
                             emoji_map,
                             search_emojis_input_value,
                             users,
+                            user_presences,
+                            theme.colors.foreground,
                             me,
-                            message_options,
+                            message_hover,
                             show_more_options,
                             more_menu_message_id,
                             show_message_emoji_picker,

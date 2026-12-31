@@ -1,10 +1,11 @@
 use crate::Message;
 use crate::api::{self, Emotion, Profile};
-use crate::components::cached_image::c_cached_image;
+use crate::components::cached_image::c_person_picture;
 use crate::components::emoji_picker::c_emoji_picker;
 use crate::components::inline_image::c_inline_image;
 use crate::components::message_actions::c_message_actions;
-use crate::components::toooltip::{c_tooltip, tooltip};
+use crate::components::picture_and_status::c_picture_and_status;
+use crate::components::toooltip::{c_tooltip, c_tooltip_box, tooltip};
 use crate::message_kind::MessageKind;
 use crate::cards;
 use crate::parsing::{has_link, parse_message_html, text_to_html};
@@ -12,20 +13,29 @@ use crate::style;
 use crate::types::Emoji;
 use crate::utils;
 use crate::widgets::anchored_overlay::anchored_overlay;
+use crate::message_hover::MessageHover;
 use crate::org_boundary;
+use crate::outside_names;
+use crate::websockets::Presence;
+use crate::widgets::raised::raised;
 use crate::widgets::selectable_rich_text::selectable_rich_text;
 use crate::widgets::selectable_text;
 use crate::widgets::selectable_text::selectable_text;
 use iced::alignment::Vertical;
 use iced::widget::tooltip::Position;
 use crate::widgets::click_area::click_area;
-use iced::widget::{column, container, row, space, span, stack, svg, text};
-use iced::{Alignment, Element, Font, Length, Padding, border, font, mouse, padding};
+use iced::widget::{column, container, row, space, span, svg, text};
+use iced::{Alignment, Color, Element, Font, Length, Padding, border, font, mouse, padding};
 use indexmap::IndexMap;
 use std::collections::HashMap;
 
 // The reaction pills and the add reaction button next to them, so they line up
 const REACTION_PILL_HEIGHT: f32 = 26.0;
+
+// How far the hover bar sticks out above its message: over the gap when there is one, otherwise
+// far enough to keep the message's only line readable
+const BAR_RISE: f32 = 14.0;
+const GROUPED_BAR_RISE: f32 = 23.0;
 
 // The picture plus the 6 padding on each side that c_picture_and_status adds
 const AVATAR_WIDTH: f32 = style::PICTURE_SIZE + 12.0;
@@ -74,9 +84,11 @@ pub fn c_chat_message<'a>(
     can_reply: bool,
     // Whether an author's name opens the chat with them, which in a one-on-one is this chat
     link_authors: bool,
-    chat_message_options: &HashMap<String, bool>,
+    message_hover: &MessageHover,
     emoji_map: &'a IndexMap<String, Emoji>,
     users: &HashMap<String, Profile>,
+    user_presences: &HashMap<String, Presence>,
+    backdrop: Color, // What the messages are on
     me: &Profile,
     show_more_options: &bool,
     more_menu_message_id: &Option<String>,
@@ -100,15 +112,20 @@ pub fn c_chat_message<'a>(
 
     let mut contents_column = column![].spacing(4);
 
-    let is_hovered = chat_message_options
-        .get(&message.id.clone().unwrap())
-        .unwrap_or(&false)
-        .to_owned();
+    let id = message.id.clone().unwrap();
+    let is_hovered = message_hover.is_on(&id);
+    let is_covered = message_hover.is_covered(&id);
 
     let is_active = (is_hovered && more_menu_message_id.is_none() && emoji_picker_message_id.is_none())
         || *more_menu_message_id == message.id
         || *emoji_picker_message_id == message.id;
     let is_highlighted = message.id.is_some() && *highlighted_message_id == message.id;
+    // None is see-through, so it also sits on the activity cards
+    let background = if is_highlighted {
+        Some(theme.colors.foreground_button_nobg_selected)
+    } else {
+        is_active.then_some(theme.colors.message_hovered)
+    };
 
     // Message info bar
 
@@ -166,14 +183,13 @@ pub fn c_chat_message<'a>(
                         .unwrap_or("Unknown User".to_string())
                 };
 
+            let author = users.get(&user_id.replace("8:orgid:", ""));
             let identifier = user_id.clone().replace(":", "");
 
-            let user_picture = c_cached_image(
+            let user_picture = c_person_picture(
                 identifier.clone(),
                 Message::FetchUserImage(identifier, user_id.clone(), display_name.clone()),
                 style::PICTURE_SIZE,
-                style::PICTURE_SIZE,
-                4.0,
             );
 
             // Only a person in my organization: not me, a bot or a guest I can't chat with
@@ -183,9 +199,20 @@ pub fn c_chat_message<'a>(
                 .filter(|id| !users.get(*id).is_some_and(org_boundary::is_outside_guest))
                 .map(str::to_string);
 
-            // Same padding as c_picture_and_status, without the presence badge. Always the same
-            // widgets, a link or not, so the tree keeps its shape.
-            let mut user_picture = click_area(container(user_picture).padding(6));
+            // No badge for someone whose status isn't known, like a bot
+            let user_picture = match user_presences.get(user_id) {
+                Some(presence) => c_picture_and_status(
+                    theme,
+                    user_picture,
+                    Some(presence),
+                    (style::PICTURE_SIZE, style::PICTURE_SIZE),
+                    background.unwrap_or(backdrop),
+                ),
+                None => container(user_picture).padding(6).into(),
+            };
+
+            // Always the same widgets, a link or not, so the tree keeps its shape
+            let mut user_picture = click_area(user_picture);
             let name = span::<(), Font>(display_name).font(style::SEMIBOLD);
             let mut name = selectable_rich_text(vec![if person.is_some() { name.link(()) } else { name }])
                 .style(|_| selectable_text::Style {
@@ -200,6 +227,21 @@ pub fn c_chat_message<'a>(
             }
             message_row = message_row.push(user_picture);
             message_info = message_info.push(name);
+            if let Some(profile) = author.filter(|profile| outside_names::is_from_elsewhere(profile)) {
+                let color = theme.colors.demo_text;
+                let label = match &profile.company_name {
+                    Some(company) => format!("Outside your organization: {company}"),
+                    None => "Outside your organization".to_string(),
+                };
+                message_info = message_info.push(tooltip(
+                    style::icon(theme, "user-outside.svg")
+                        .width(15)
+                        .height(15)
+                        .style(move |_, _| svg::Style { color: Some(color) }),
+                    c_tooltip_box(theme, text(label), 320.0),
+                    Position::Top,
+                ));
+            }
         } else {
             if let Some(display_name) = message.im_display_name.clone() {
                 message_info = message_info.push(text(display_name));
@@ -545,15 +587,10 @@ pub fn c_chat_message<'a>(
         message_container
     };
     let message_stack = click_area(
-        stack!(
+        raised(
             message_container
                 .style(move |_| container::Style {
-                    // Transparent otherwise, so it also sits on the activity cards
-                    background: if is_highlighted {
-                        Some(theme.colors.foreground_button_nobg_selected.into())
-                    } else {
-                        is_active.then(|| theme.colors.message_hovered.into())
-                    },
+                    background: background.map(Into::into),
                     border: border::rounded(4),
                     ..Default::default()
                 })
@@ -563,9 +600,13 @@ pub fn c_chat_message<'a>(
                     bottom: 4.0,
                     left: 3.0,
                 }),
-            action_container
+            action_container,
+            if grouped { GROUPED_BAR_RISE } else { BAR_RISE },
+            10.0,
         )
     )
+    .covered(is_covered)
+    .on_overhang(Message::EnterMessageBar(id))
     .on_enter(Message::ShowChatMessageOptions(message.id.clone().unwrap()))
     .on_exit(Message::StopShowChatMessageOptions(
         message.id.clone().unwrap()

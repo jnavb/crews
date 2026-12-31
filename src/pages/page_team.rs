@@ -1,6 +1,8 @@
 use crate::attachments::DraftAttachments;
 use crate::chat_list::is_followed_channel;
 use crate::Message;
+use crate::websockets::Presence;
+use crate::message_hover::MessageHover;
 use crate::api::{Channel, Profile, Team, TeamConversations};
 use crate::components::chat_message::MESSAGE_GAP;
 use crate::components::horizontal_line::c_horizontal_line;
@@ -33,8 +35,9 @@ pub fn team<'a>(
     search_emojis_input_value: &String,
     emoji_map: &'a IndexMap<String, Emoji>,
     users: &HashMap<String, Profile>,
+    user_presences: &HashMap<String, Presence>,
     me: &Profile,
-    message_options: &HashMap<String, bool>,
+    message_hover: &MessageHover,
     show_more_options: &bool,
     more_menu_message_id: &Option<String>,
     show_message_emoji_picker: &bool,
@@ -63,8 +66,9 @@ pub fn team<'a>(
         search_emojis_input_value,
         emoji_map,
         users,
+        user_presences,
         me,
-        message_options,
+        message_hover,
         show_more_options,
         more_menu_message_id,
         show_message_emoji_picker,
@@ -195,8 +199,9 @@ pub fn c_channel_body<'a>(
     search_emojis_input_value: &String,
     emoji_map: &'a IndexMap<String, Emoji>,
     users: &HashMap<String, Profile>,
+    user_presences: &HashMap<String, Presence>,
     me: &Profile,
-    message_options: &HashMap<String, bool>,
+    message_hover: &MessageHover,
     show_more_options: &bool,
     more_menu_message_id: &Option<String>,
     show_message_emoji_picker: &bool,
@@ -280,8 +285,10 @@ pub fn c_channel_body<'a>(
                 emoji_map,
                 search_emojis_input_value,
                 users,
+                user_presences,
+                theme.colors.background,
                 me,
-                message_options,
+                message_hover,
                 show_more_options,
                 more_menu_message_id,
                 show_message_emoji_picker,

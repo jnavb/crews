@@ -4,6 +4,8 @@ use iced::{Element, padding};
 use indexmap::IndexMap;
 
 use crate::Message;
+use crate::websockets::Presence;
+use crate::message_hover::MessageHover;
 use crate::types::Emoji;
 use crate::{api, style, utils};
 use std::collections::HashMap;
@@ -24,8 +26,10 @@ pub fn c_conversation<'a>(
     emoji_map: &'a IndexMap<String, Emoji>,
     search_emojis_input_value: &String,
     users: &HashMap<String, Profile>,
+    user_presences: &HashMap<String, Presence>,
+    backdrop: iced::Color, // What the messages are on
     me: &Profile,
-    message_options: &HashMap<String, bool>,
+    message_hover: &MessageHover,
     show_more_options: &bool,
     more_menu_message_id: &Option<String>,
     show_message_emoji_picker: &bool,
@@ -42,9 +46,11 @@ pub fn c_conversation<'a>(
             &source_thread_id,
             false,
             true,
-            message_options,
+            message_hover,
             emoji_map,
             users,
+            user_presences,
+            backdrop,
             me,
             show_more_options,
             more_menu_message_id,

@@ -8,7 +8,7 @@ use iced::widget::{
 use iced::{Alignment, Border, Element, Length, Padding, border, padding};
 
 use crate::api::{Profile, Team};
-use crate::components::cached_image::c_cached_image;
+use crate::components::cached_image::{c_cached_image, c_person_picture};
 use crate::components::horizontal_line::c_horizontal_line;
 use crate::components::picture_and_status::c_picture_and_status;
 use crate::components::profile::c_profile;
@@ -154,7 +154,7 @@ pub fn c_sidebar<'a>(
     let in_chats = matches!(page, Page::Chat(_, _) | Page::ChannelInChats(_, _));
     let identifier = me.id.clone().replace(":", "");
 
-    let user_picture = c_cached_image(
+    let user_picture = c_person_picture(
         identifier.clone(),
         Message::FetchUserImage(
             identifier.clone(),
@@ -162,8 +162,6 @@ pub fn c_sidebar<'a>(
             me.display_name.as_ref().unwrap_or(&"".to_string()).clone(),
         ),
         28.0,
-        28.0,
-        4.0,
     );
 
     let presence = user_presences.get(&format!("8:orgid:{}", me.id));
@@ -260,6 +258,7 @@ pub fn c_sidebar<'a>(
                             user_picture,
                             presence,
                             (28.0, 28.0),
+                            theme.colors.foreground,
                         ))
                         .padding(Padding {
                             top: 4.0,
@@ -285,7 +284,8 @@ pub fn c_sidebar<'a>(
                 }]
                 .spacing(6)
                 .align_x(Alignment::Center)
-                .padding(padding::left(12)),
+                // As far from the window's edge as from the line
+                .padding(padding::left(12).bottom(6)),
             ]
             .spacing(6),
             c_vertical_line(theme, Length::Fill)

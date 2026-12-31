@@ -14,9 +14,9 @@ use crate::websockets::{Note, PresenceInfo};
 use crate::widgets::circle::{circle, ring};
 use crate::{Message, style, style::Theme, websockets::Presence};
 
-fn svg_availible<'a>(theme: &Theme) -> Element<'a, Message> {
+fn svg_availible<'a>(theme: &Theme, surround: Color) -> Element<'a, Message> {
     let [r, g, b, a] = theme.colors.status_available.into_rgba8();
-    let [r1, g1, b1, a1] = theme.colors.foreground.into_rgba8();
+    let [r1, g1, b1, a1] = surround.into_rgba8();
 
     let svg_content = format!(
         r##"
@@ -32,9 +32,9 @@ fn svg_availible<'a>(theme: &Theme) -> Element<'a, Message> {
     Svg::new(Handle::from_memory(svg_content.into_bytes())).into()
 }
 
-fn svg_away<'a>(theme: &Theme) -> Element<'a, Message> {
+fn svg_away<'a>(theme: &Theme, surround: Color) -> Element<'a, Message> {
     let [r, g, b, a] = theme.colors.status_away.into_rgba8();
-    let [r1, g1, b1, a1] = theme.colors.foreground.into_rgba8();
+    let [r1, g1, b1, a1] = surround.into_rgba8();
 
     let svg_content = format!(
         r##"
@@ -55,9 +55,9 @@ fn svg_away<'a>(theme: &Theme) -> Element<'a, Message> {
     Svg::new(Handle::from_memory(svg_content.into_bytes())).into()
 }
 
-fn svg_busy<'a>(theme: &Theme) -> Element<'a, Message> {
+fn svg_busy<'a>(theme: &Theme, surround: Color) -> Element<'a, Message> {
     let [r, g, b, a] = theme.colors.status_busy.into_rgba8();
-    let [r1, g1, b1, a1] = theme.colors.foreground.into_rgba8();
+    let [r1, g1, b1, a1] = surround.into_rgba8();
 
     let svg_content = format!(
         r##"
@@ -73,9 +73,9 @@ fn svg_busy<'a>(theme: &Theme) -> Element<'a, Message> {
     Svg::new(Handle::from_memory(svg_content.into_bytes())).into()
 }
 
-fn svg_offline<'a>(theme: &Theme) -> Element<'a, Message> {
+fn svg_offline<'a>(theme: &Theme, surround: Color) -> Element<'a, Message> {
     let [r, g, b, a] = theme.colors.status_offline.into_rgba8();
-    let [r1, g1, b1, a1] = theme.colors.foreground.into_rgba8();
+    let [r1, g1, b1, a1] = surround.into_rgba8();
 
     let svg_content = format!(
         r##"
@@ -91,9 +91,9 @@ fn svg_offline<'a>(theme: &Theme) -> Element<'a, Message> {
 }
 
 // Teams' out of office badge: an arrow pointing left
-fn svg_out_of_office<'a>(theme: &Theme) -> Element<'a, Message> {
+fn svg_out_of_office<'a>(theme: &Theme, surround: Color) -> Element<'a, Message> {
     let [r, g, b, a] = theme.colors.status_out_of_office.into_rgba8();
-    let [r1, g1, b1, a1] = theme.colors.foreground.into_rgba8();
+    let [r1, g1, b1, a1] = surround.into_rgba8();
 
     let svg_content = format!(
         r##"
@@ -114,15 +114,16 @@ pub fn c_picture_and_status<'a>(
     picture: Element<'a, Message>,
     presence: Option<&Presence>, // If presence is unknown
     picture_size: (f32, f32),
+    surround: Color, // What is behind the picture, for the gap around the badge
 ) -> Element<'a, Message> {
     let badge = container(stack![
         container(picture).padding(6),
         container(match status(presence) {
-            Status::Available => svg_availible(theme),
-            Status::Busy => svg_busy(theme),
-            Status::Away => svg_away(theme),
-            Status::OutOfOffice => svg_out_of_office(theme),
-            Status::Offline => svg_offline(theme),
+            Status::Available => svg_availible(theme, surround),
+            Status::Busy => svg_busy(theme, surround),
+            Status::Away => svg_away(theme, surround),
+            Status::OutOfOffice => svg_out_of_office(theme, surround),
+            Status::Offline => svg_offline(theme, surround),
         })
         .width(picture_size.0 + 12.0)
         .height(picture_size.1 + 12.0)

@@ -22,6 +22,7 @@ mod chat_list;
 mod components;
 #[cfg(feature = "demo")]
 mod demo;
+mod message_hover;
 mod message_kind;
 mod notifications;
 mod org_boundary;
@@ -102,6 +103,7 @@ use websockets::{
     websockets_subscription,
 };
 
+use crate::message_hover::MessageHover;
 use crate::api::{
     ChatMember, Conversation, Emotion, EmotionUser, add_member, delete_message, edit_message,
     message_property, start_thread,
@@ -203,7 +205,7 @@ struct Counter {
 
     // UI state
     reply_options: HashMap<String, bool>, // String is the conversation id
-    chat_message_options: HashMap<String, bool>, // String is the message id
+    message_hover: MessageHover,
     chat_list_options: HashMap<String, bool>, // String is the chat id
     channel_list_options: HashMap<String, bool>, // String is the channel id
     team_conversations: HashMap<String, TeamConversations>, // String is the team id
@@ -323,6 +325,7 @@ pub enum Message {
     ToggleReplyOptions(String),
     ShowChatMessageOptions(String),
     StopShowChatMessageOptions(String),
+    EnterMessageBar(String), // Its part over the message above
     ExpandImage(String, String),
     StopExpandImage,
     SearchTeamsContentChanged(String),
@@ -1871,7 +1874,7 @@ impl Counter {
             scrollbar_percentage_scroll: 1.0,
             new_messages_below: None,
             older_pages: channel_history::OlderPages::default(),
-            chat_message_options: HashMap::new(),
+            message_hover: MessageHover::default(),
             chat_list_options: HashMap::new(),
             channel_list_options: HashMap::new(),
             users_typing_timeouts: HashMap::new(),
@@ -2043,8 +2046,9 @@ impl Counter {
                             &self.search_emojis_input_value,
                             &self.emoji_map,
                             &self.users,
+                            &self.user_presences,
                             &self.me,
-                            &self.chat_message_options,
+                            &self.message_hover,
                             &self.show_more_options,
                             &self.more_menu_message_id,
                             &self.show_message_emoji_picker,
@@ -2091,7 +2095,7 @@ impl Counter {
                             &self.teams,
                             self.kept_in_chat_list.as_deref(),
                             &conversation,
-                            &self.chat_message_options,
+                            &self.message_hover,
                             &self.chat_list_options,
                             &self.channel_list_options,
                             &self.search_emojis_input_value,
@@ -2155,8 +2159,9 @@ impl Counter {
                             &self.search_emojis_input_value,
                             &self.emoji_map,
                             &self.users,
+                            &self.user_presences,
                             &self.me,
-                            &self.chat_message_options,
+                            &self.message_hover,
                             &self.show_more_options,
                             &self.more_menu_message_id,
                             &self.show_message_emoji_picker,
@@ -2192,8 +2197,9 @@ impl Counter {
                         &self.search_emojis_input_value,
                         &self.emoji_map,
                         &self.users,
+                        &self.user_presences,
                         &self.me,
-                        &self.chat_message_options,
+                        &self.message_hover,
                         &self.show_more_options,
                         &self.more_menu_message_id,
                         &self.show_message_emoji_picker,
@@ -3947,11 +3953,15 @@ impl Counter {
                 Task::none()
             }
             Message::ShowChatMessageOptions(message_id) => {
-                self.chat_message_options.insert(message_id, true);
+                self.message_hover.enter(message_id);
                 Task::none()
             }
             Message::StopShowChatMessageOptions(message_id) => {
-                self.chat_message_options.remove(&message_id);
+                self.message_hover.leave(&message_id);
+                Task::none()
+            }
+            Message::EnterMessageBar(message_id) => {
+                self.message_hover.enter_bar(message_id);
                 Task::none()
             }
             Message::ExpandImage(identifier, image_type) => {

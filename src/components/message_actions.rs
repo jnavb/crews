@@ -9,10 +9,10 @@ use crate::utils;
 use crate::widgets::anchored_overlay::anchored_overlay;
 use crate::widgets::click_area::click_area;
 use iced::widget::{container, row, text};
-use iced::{Alignment, Element, border, padding};
+use iced::{Alignment, Element, border};
 use indexmap::IndexMap;
 
-// Of each button. The bar has to fit in a message of one line, which is what the mouse is over.
+// Of each button
 const BUTTON: (f32, f32) = (28.0, 24.0);
 const ICON: f32 = 17.0;
 
@@ -28,7 +28,7 @@ fn my_reaction<'a>(message: &'a crate::api::Message, key: &str, me: &Profile) ->
     })
 }
 
-// Floating bar (quick reactions, react, edit, reply, more) drawn over the top right of a hovered message
+// Floating bar (quick reactions, react, edit, reply, more) at the top right of a hovered message
 pub fn c_message_actions<'a>(
     theme: &'a style::Theme,
     message: &crate::api::Message,
@@ -175,19 +175,12 @@ pub fn c_message_actions<'a>(
         }
     });
 
-    container(
-        container(
-            container(actions_row)
-                .padding(2)
-                .style(|_| container::Style {
-                    background: Some(theme.shades.raised.into()),
-                    border: border::rounded(8).width(1).color(theme.colors.line),
-                    ..Default::default()
-                }),
-        )
-        .padding(padding::right(10))
-        .align_y(Alignment::Center),
-    )
-    .align_right(iced::Length::Fill)
-    .into()
+    container(actions_row)
+        .padding(2)
+        .style(|_| container::Style {
+            background: Some(theme.shades.raised.into()),
+            border: border::rounded(8).width(1).color(theme.colors.line),
+            ..Default::default()
+        })
+        .into()
 }

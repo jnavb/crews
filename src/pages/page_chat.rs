@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::str::FromStr;
 
 use crate::Message;
+use crate::message_hover::MessageHover;
 use crate::api::{self, Channel, Chat, Profile, Team};
 use crate::posting;
 use crate::rename::{self, Renaming};
@@ -16,7 +17,7 @@ use crate::chat_window;
 use crate::read_receipts::{self, ReadUpTo};
 use crate::components::chat_message::{MESSAGE_GAP, continues_previous_message};
 use crate::components::{
-    cached_image::c_cached_image, chat_message::c_chat_message, message_area::{c_message_area, c_posting_restriction},
+    cached_image::{c_cached_image, c_person_picture}, chat_message::c_chat_message, message_area::{c_message_area, c_posting_restriction},
 };
 use crate::types::Emoji;
 use crate::utils::{self, truncate_name};
@@ -136,7 +137,14 @@ fn get_chat_picture<'a>(
             .join("-")
             .replace(":", "");
 
-        if identifier != "" {
+        // The person I chat with, not a group's members side by side
+        if member_profiles.len() == 1 {
+            c_person_picture(
+                identifier.clone(),
+                Message::FetchMergedProfilePicture(identifier, member_profiles),
+                style::PICTURE_SIZE,
+            )
+        } else if identifier != "" {
             c_cached_image(
                 identifier.clone(),
                 Message::FetchMergedProfilePicture(identifier, member_profiles),
@@ -438,7 +446,7 @@ pub fn chat<'a>(
     teams: &'a Vec<Team>,
     kept_in_chat_list: Option<&str>,
     conversation: &Option<&Vec<api::Message>>,
-    chat_message_options: &'a HashMap<String, bool>,
+    message_hover: &'a MessageHover,
     chat_list_options: &'a HashMap<String, bool>,
     channel_list_options: &'a HashMap<String, bool>,
     search_emojis_input_value: &String,
@@ -665,9 +673,11 @@ pub fn chat<'a>(
                             &current_chat.id,
                             posting::chat_restriction(current_chat).is_none(),
                             current_chat.members.len() != 2,
-                            chat_message_options,
+                            message_hover,
                             emoji_map,
                             users,
+                            user_presences,
+                            theme.colors.background,
                             me,
                             show_more_options,
                             more_menu_message_id,
@@ -752,7 +762,7 @@ pub fn chat<'a>(
                     };
 
                     // The Teams api *might still work when the username is wrong
-                    let user_picture = c_cached_image(
+                    let user_picture = c_person_picture(
                         identifier.clone(),
                         Message::FetchUserImage(
                             identifier,
@@ -760,8 +770,6 @@ pub fn chat<'a>(
                             display_name.to_string(),
                         ),
                         28.0,
-                        28.0,
-                        4.0,
                     );
 
                     let presence = user_presences.get(&member.mri);
@@ -771,6 +779,7 @@ pub fn chat<'a>(
                         user_picture,
                         presence,
                         (28.0, 28.0),
+                        theme.colors.foreground,
                     ));
                     message_row = message_row.push(text(display_name));
 
