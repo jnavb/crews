@@ -6,14 +6,11 @@ use crate::search::{self, ChipKind, SearchState, Suggestion};
 use crate::widgets::click_area::click_area;
 use crate::{Message, style, style::Theme};
 use iced::{
-    Alignment, Border, Color, Element, Font, Length, Padding, font,
+    Alignment, Border, Color, Element, Font, Length, Padding,
     widget::{column, container, rich_text, row, span, text, text_input},
 };
 
-const BOLD: Font = Font {
-    weight: font::Weight::Bold,
-    ..style::FONT
-};
+const BOLD: Font = style::SEMIBOLD;
 
 pub fn c_search_palette<'a>(
     theme: &'a Theme,

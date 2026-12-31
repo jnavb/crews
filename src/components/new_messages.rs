@@ -1,5 +1,5 @@
 use iced::widget::{container, space, stack, text};
-use iced::{Border, Element, Font, Length, font, padding};
+use iced::{Border, Element, Length, padding};
 
 use crate::widgets::click_area::click_area;
 use crate::{Message, style, style::Theme};
@@ -21,10 +21,7 @@ pub fn c_new_messages_below<'a>(
             format!("↓  {count} new messages")
         };
         click_area(
-            container(text(label).size(12).color(theme.colors.foreground).font(Font {
-                weight: font::Weight::Bold,
-                ..style::FONT
-            }))
+            container(text(label).size(12).color(theme.colors.foreground).font(style::SEMIBOLD))
             .padding(padding::vertical(5).horizontal(12))
             .style(|_| container::Style {
                 background: Some(theme.colors.accent.into()),

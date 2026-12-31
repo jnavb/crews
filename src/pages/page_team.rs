@@ -10,13 +10,15 @@ use crate::style;
 use crate::types::Emoji;
 use crate::components::day_divider::c_day_divider;
 use crate::components::new_messages::c_new_messages_below;
+use crate::pages::page_chat::{list_item_style, name_font};
 use crate::utils::{self, truncate_name};
+use crate::widgets::ellipsis::ellipsis;
 use iced::alignment::{Horizontal, Vertical};
 use crate::completion::CompletionList;
 use crate::draft::Draft;
 use crate::widgets::click_area::click_area;
 use iced::widget::{Column, Id, column, container, row, scrollable, space, text};
-use iced::{Element, Length, Padding, border, font, padding};
+use iced::{Element, Length, Padding, border, padding};
 use indexmap::IndexMap;
 use std::collections::HashMap;
 
@@ -85,17 +87,13 @@ pub fn team<'a>(
 
     let team_info = column![
         container(
-            text!("{}", truncate_name(team.display_name.clone(), 24)).font(font::Font {
-                weight: font::Weight::Bold,
-                ..style::FONT
-            })
+            text!("{}", truncate_name(team.display_name.clone(), 24)).size(16).font(style::SEMIBOLD)
         )
-        .padding(padding::left(10))
-        .height(43)
+        .padding(padding::left(14))
+        .height(48)
         .align_y(Vertical::Center),
         c_horizontal_line(theme, 230.into())
-    ]
-    .spacing(5);
+    ];
     let additionals = column![
         container(column![
             container(text!("Files"))
@@ -123,7 +121,7 @@ pub fn team<'a>(
         container(c_horizontal_line(theme, 210.into()))
             .width(Length::Fill)
             .align_x(Horizontal::Center),
-        container(text("Channels").size(14).color(theme.colors.demo_text)).padding(Padding {
+        container(text("Channels").size(12).font(style::MEDIUM).color(theme.colors.demo_text)).padding(Padding {
             top: 10.0,
             bottom: 2.0,
             right: 0.0,
@@ -141,11 +139,11 @@ pub fn team<'a>(
 
     team.channels.sort_by_key(|item| item.id != team.id);
     for channel in team.channels.clone() {
-        let page_channel_cloned = page_channel.clone();
-        let channel_cloned = channel.clone();
+        let is_selected = channel.id == page_channel.id;
+        let is_hovered = channel_list_options.get(&channel.id).copied().unwrap_or(false);
         // Muted and hidden channels stay grey like in Slack
         let is_unread = !channel.is_message_read.unwrap_or(true) && is_followed_channel(&channel);
-        let name_color = if is_unread {
+        let name_color = if is_unread || is_selected {
             theme.colors.text
         } else {
             theme.colors.demo_text
@@ -154,51 +152,13 @@ pub fn team<'a>(
             click_area(
                 container(
                     row![
-                        text("#").size(17).color(name_color),
-                        text(truncate_name(channel.display_name, 22))
-                            .color(name_color)
-                            .font(if is_unread {
-                                font::Font {
-                                    weight: font::Weight::Bold,
-                                    ..style::FONT
-                                }
-                            } else {
-                                style::FONT
-                            })
-                            .wrapping(text::Wrapping::None),
+                        text("#").size(15).color(name_color),
+                        ellipsis(channel.display_name).color(name_color).font(name_font(is_unread, is_selected)),
                     ]
                     .spacing(8)
                     .align_y(Vertical::Center),
                 )
-                    .style(move |_| {
-                        if channel_cloned.id == page_channel_cloned.id {
-                            container::Style {
-                                background: Some(
-                                    theme.colors.foreground_button_nobg_selected.into(),
-                                ),
-                                border: border::rounded(6),
-                                ..Default::default()
-                            }
-                        } else if channel_list_options
-                            .get(&channel_cloned.id)
-                            .unwrap_or(&false)
-                            .to_owned()
-                        {
-                            container::Style {
-                                background: Some(
-                                    theme.colors.foreground_button_nobg_hovered.into(),
-                                ),
-                                border: border::rounded(6),
-                                ..Default::default()
-                            }
-                        } else {
-                            container::Style {
-                                background: Some(theme.colors.foreground.into()),
-                                border: border::rounded(6),
-                                ..Default::default()
-                            }
-                        }
-                    })
+                    .style(move |_| list_item_style(theme, is_selected, is_hovered))
                     .padding(Padding::from([0, 10]))
                     .align_y(Vertical::Center)
                     .height(30)
@@ -212,13 +172,8 @@ pub fn team<'a>(
     }
 
     let team_scrollbar = scrollable(channels_coloumn)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(4)
-                .spacing(0)
-                .scroller_width(4),
-        ))
-        .style(|_, _| theme.stylesheet.scrollable);
+        .direction(style::scrollbar())
+        .style(|_, status| theme.scrollable(status));
 
     let team_info_column = container(column![team_info, team_scrollbar])
         .style(|_| container::Style {
@@ -355,13 +310,8 @@ pub fn c_channel_body<'a>(
     let conversation_scrollbar = container(c_new_messages_below(
         theme,
         scrollable(conversation_column)
-            .direction(scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new()
-                    .width(4)
-                    .spacing(0)
-                    .scroller_width(4),
-            ))
-            .style(|_, _| theme.stylesheet.scrollable)
+            .direction(style::scrollbar())
+            .style(|_, status| theme.scrollable(status))
             // Measured from the bottom, so older posts loaded above don't move what I'm reading
             .anchor_bottom()
             .on_scroll(Message::OnChannelScroll)
@@ -392,10 +342,10 @@ pub fn c_channel_body<'a>(
         ),
     })
     .padding(Padding {
-        left: 8.0,
-        right: 8.0,
+        left: 12.0,
+        right: 12.0,
         top: 0.0,
-        bottom: 6.0,
+        bottom: 12.0,
     });
 
     let content_page = column![
@@ -424,10 +374,7 @@ pub fn channel_in_chats<'a>(
 ) -> Element<'a, Message> {
     let title_row = row![
         text("#").size(19).color(theme.colors.demo_text),
-        text(channel.display_name.clone()).font(font::Font {
-            weight: font::Weight::Bold,
-            ..style::FONT
-        }),
+        text(channel.display_name.clone()).size(16).font(style::SEMIBOLD),
         text(team.display_name.clone())
             .size(14)
             .color(theme.colors.demo_text),

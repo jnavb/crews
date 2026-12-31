@@ -1,17 +1,17 @@
 use chrono::{DateTime, Local, Utc};
 use iced::{
-    Color, Element, Font, font,
+    Color, Element,
     widget::{
         column, container, stack,
         svg::{Handle, Svg},
-        text, tooltip,
+        text,
     },
 };
 
-use crate::components::toooltip::c_tooltip_box;
+use crate::components::toooltip::{c_tooltip_box, tooltip};
 use crate::utils::day_label;
 use crate::websockets::{Note, PresenceInfo};
-use crate::widgets::circle::circle;
+use crate::widgets::circle::{circle, ring};
 use crate::{Message, style, style::Theme, websockets::Presence};
 
 fn svg_availible<'a>(theme: &Theme) -> Element<'a, Message> {
@@ -271,10 +271,7 @@ fn with_presence_tooltip<'a>(
         None => ("Status unknown".to_string(), Vec::new()),
     };
     let dimmed = theme.colors.demo_text;
-    let body = column![text(title).font(Font {
-        weight: font::Weight::Bold,
-        ..style::FONT
-    })]
+    let body = column![text(title).font(style::SEMIBOLD)]
     .extend(lines.into_iter().map(|line| {
         text(line)
             .wrapping(text::Wrapping::WordOrGlyph)
@@ -299,7 +296,10 @@ fn presence_color(theme: &Theme, presence: Option<&Presence>) -> Color {
 
 // Slack style status dot, used in place of a profile picture
 pub fn c_presence_dot<'a>(theme: &Theme, presence: Option<&Presence>) -> Element<'a, Message> {
-    with_presence_tooltip(theme, circle(4.5, presence_color(theme, presence)), presence)
+    let color = presence_color(theme, presence);
+    // Offline also has another shape, not only another color
+    let dot = if status(presence) == Status::Offline { ring(4.5, 1.75, color) } else { circle(4.5, color) };
+    with_presence_tooltip(theme, dot, presence)
 }
 
 #[cfg(test)]

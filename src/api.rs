@@ -1973,6 +1973,25 @@ pub async fn add_member(
     }
 }
 
+// Names a group chat, for everyone in it
+pub async fn rename_chat(token: &AccessToken, thread_id: &str, name: &str) -> Result<(), String> {
+    let url = format!("{}/v1/threads/{}/properties?name=topic", region::urls().chat_service, thread_id);
+
+    if LOG_REQUESTS {
+        println!("Log: PUT {}", url);
+    }
+
+    let res = CLIENT
+        .put(url)
+        .bearer_auth(&token.value)
+        .json(&serde_json::json!({ "topic": name }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if res.status().is_success() { Ok(()) } else { Err(status_error(res).await.to_string()) }
+}
+
 // Giphy's media servers, the only place a gif in a message is fetched from, so a message can't
 // make the app call any other server
 fn is_giphy_url(url: &str) -> bool {

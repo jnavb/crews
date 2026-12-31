@@ -218,6 +218,10 @@ pub async fn add_member(_token: &AccessToken, _thread_id: &str, _body: String) -
     unavailable("Adding people")
 }
 
+pub async fn rename_chat(_token: &AccessToken, _thread_id: &str, _name: &str) -> std::result::Result<(), String> {
+    Ok(())
+}
+
 // ---- Uploads ----
 
 pub async fn learn_region(_token: &AccessToken) -> Result<()> {

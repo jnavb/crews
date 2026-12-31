@@ -31,6 +31,7 @@ mod posting;
 mod presence_http;
 mod read_receipts;
 mod region;
+mod rename;
 mod search;
 mod settings;
 mod shortcuts;
@@ -240,6 +241,7 @@ struct Counter {
     is_in_more_options: bool,
     is_in_profile: bool,
     show_add_users: bool,
+    renaming: Option<rename::Renaming>,
     show_start_chat: bool,
     show_quick_switcher: bool,
     quick_switcher_query: String,
@@ -403,6 +405,12 @@ pub enum Message {
     DownloadedFile(Option<String>),
     ToggleShowChatMembers,
     ToggleShowChatAdd,
+    StartRename,
+    RenameChanged(String),
+    RenameHover(bool),
+    SaveRename,
+    // The chat, the name it had, and how it went
+    Renamed(String, Option<String>, Result<(), String>),
     ToggleUserCheckbox(bool, String),
     ToggleMessageAreaEmojiPicker,
     ToggleMessageEmojiPicker(String),
@@ -1918,6 +1926,7 @@ impl Counter {
             is_in_emoji_picker: false,
             is_in_centered_overlay: false,
             show_add_users: false,
+            renaming: None,
             show_start_chat: false,
             show_quick_switcher: false,
             quick_switcher_query: String::new(),
@@ -2111,6 +2120,7 @@ impl Counter {
                             current_chat_id.as_ref().and_then(|chat_id| self.read_up_to.get(chat_id)),
                             &(self.window_width, self.window_height),
                             self.chat_list_width,
+                            self.renaming.as_ref(),
                         )
                     }
                     Page::ChannelInChats(team_id, channel_id) => {
@@ -3164,6 +3174,15 @@ impl Counter {
                                 Task::none()
                             };
 
+                        // On its own, as this click may also open something
+                        if let Some(renaming) = &mut self.renaming {
+                            if renaming.just_opened {
+                                renaming.just_opened = false;
+                            } else if !renaming.is_hovered {
+                                self.renaming = None;
+                            }
+                        }
+
                         if self.just_opened_overlay {
                             self.just_opened_overlay = false;
                         } else {
@@ -3336,7 +3355,9 @@ impl Counter {
                             }
                         }
                         Key::Named(Named::Escape) => {
-                            if self.show_settings {
+                            if self.renaming.is_some() {
+                                self.renaming = None;
+                            } else if self.show_settings {
                                 self.show_settings = false;
                             } else if self.show_shortcuts_help {
                                 self.show_shortcuts_help = false;
@@ -3393,7 +3414,9 @@ impl Counter {
                     }) => match key {
                         // For some reason when pressing escape while focusing an input doesn't cause a KeyPressed event.
                         Key::Named(Named::Escape) => {
-                            if self.cancel_alias_edit() {
+                            if self.renaming.take().is_some() {
+                                return focus(Id::new("message_area"));
+                            } else if self.cancel_alias_edit() {
                                 return focus(Id::new("quick_switcher_input"));
                             } else if self.search.is_some() {
                                 self.search = None;
@@ -5204,6 +5227,70 @@ impl Counter {
                     Task::none()
                 }
             }
+            Message::StartRename => {
+                let Page::Chat(Some(chat_id), _) = &self.page else {
+                    return Task::none();
+                };
+                let Some(chat) = self.chats.iter().find(|chat| &chat.id == chat_id) else {
+                    return Task::none();
+                };
+                self.renaming = Some(rename::Renaming {
+                    chat_id: chat_id.clone(),
+                    name: chat.title.clone().unwrap_or_default(),
+                    is_hovered: false,
+                    just_opened: true,
+                });
+                Task::batch([
+                    focus(Id::new("rename_input")),
+                    iced::widget::operation::select_all(Id::new("rename_input")),
+                ])
+            }
+            Message::RenameChanged(name) => {
+                if let Some(renaming) = &mut self.renaming {
+                    renaming.name = name;
+                }
+                Task::none()
+            }
+            Message::RenameHover(is_hovered) => {
+                if let Some(renaming) = &mut self.renaming {
+                    renaming.is_hovered = is_hovered;
+                }
+                Task::none()
+            }
+            Message::SaveRename => {
+                let focus_message_area = focus(Id::new("message_area"));
+                let Some(rename::Renaming { chat_id, name, .. }) = self.renaming.take() else {
+                    return Task::none();
+                };
+                let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == chat_id) else {
+                    return Task::none();
+                };
+                let Some(name) = rename::new_name(&name, chat.title.as_deref()) else {
+                    return focus_message_area;
+                };
+                // Shown right away, and taken back if Teams doesn't accept it
+                let before = chat.title.replace(name.clone());
+                let renamed = chat_id.clone();
+                Task::batch([
+                    focus_message_area,
+                    authed_task(
+                        self.access_tokens.clone(),
+                        "https://ic3.teams.office.com/.default",
+                        &self.tenant,
+                        move |token| async move { api::rename_chat(&token, &chat_id, &name).await },
+                        move |result| Message::Renamed(renamed, before, result),
+                    ),
+                ])
+            }
+            Message::Renamed(_, _, Ok(())) => Task::none(),
+            Message::Renamed(chat_id, before, Err(e)) => {
+                eprintln!("Failed to rename the chat: {}", e);
+                if let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == chat_id) {
+                    chat.title = before;
+                }
+                self.send_errors.insert(chat_id, "Couldn't rename the group".to_string());
+                Task::none()
+            }
             Message::ToggleShowChatAdd => {
                 self.search_users_input_value = String::new();
                 self.just_opened_overlay = true;
@@ -6403,10 +6490,13 @@ pub fn main() -> iced::Result {
             },
             ..Default::default()
         })
+        .settings(iced::Settings { default_text_size: style::TEXT_SIZE.into(), ..Default::default() })
         .subscription(Counter::subscription)
         .theme(Counter::theme)
         .scale_factor(|state: &Counter| state.zoom)
         .font(include_bytes!("../resources/CrewsInter-Regular.ttf").as_slice())
+        .font(include_bytes!("../resources/CrewsInter-Medium.ttf").as_slice())
+        .font(include_bytes!("../resources/CrewsInter-SemiBold.ttf").as_slice())
         .font(include_bytes!("../resources/CrewsInter-Bold.ttf").as_slice())
         .font(include_bytes!("../resources/CrewsInter-Italic.ttf").as_slice())
         .font(include_bytes!("../resources/CrewsInter-BoldItalic.ttf").as_slice())

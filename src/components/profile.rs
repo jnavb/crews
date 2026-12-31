@@ -4,7 +4,7 @@ use iced::alignment::Vertical;
 use crate::widgets::circle::circle;
 use crate::widgets::click_area::click_area;
 use iced::widget::{Column, column, container, row, space, text};
-use iced::{Border, Color, Element, Font, Padding, border, font};
+use iced::{Border, Color, Element, Padding, border};
 
 use crate::Message;
 use crate::api::Profile;
@@ -74,10 +74,7 @@ pub fn c_profile<'a>(
                 row![
                     c_picture_and_status(theme, user_picture_profile, presence, (31.0, 31.0)),
                     column![
-                        text(me.display_name.clone().unwrap_or("".to_string())).font(Font {
-                            weight: font::Weight::Bold,
-                            ..style::FONT
-                        }),
+                        text(me.display_name.clone().unwrap_or("".to_string())).font(style::SEMIBOLD),
                         text(me.job_title.clone().unwrap_or("".to_string()))
                             .size(14)
                             .color(theme.colors.demo_text)

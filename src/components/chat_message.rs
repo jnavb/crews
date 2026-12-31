@@ -4,10 +4,10 @@ use crate::components::cached_image::c_cached_image;
 use crate::components::emoji_picker::c_emoji_picker;
 use crate::components::inline_image::c_inline_image;
 use crate::components::message_actions::c_message_actions;
-use crate::components::toooltip::c_tooltip;
+use crate::components::toooltip::{c_tooltip, tooltip};
 use crate::message_kind::MessageKind;
 use crate::cards;
-use crate::parsing::parse_message_html;
+use crate::parsing::{has_link, parse_message_html, text_to_html};
 use crate::style;
 use crate::types::Emoji;
 use crate::utils;
@@ -19,19 +19,21 @@ use crate::widgets::selectable_text::selectable_text;
 use iced::alignment::Vertical;
 use iced::widget::tooltip::Position;
 use crate::widgets::click_area::click_area;
-use iced::widget::{column, container, row, space, span, stack, svg, text, tooltip};
+use iced::widget::{column, container, row, space, span, stack, svg, text};
 use iced::{Alignment, Element, Font, Length, Padding, border, font, mouse, padding};
 use indexmap::IndexMap;
 use std::collections::HashMap;
-use std::time::Duration;
 
 // The reaction pills and the add reaction button next to them, so they line up
 const REACTION_PILL_HEIGHT: f32 = 26.0;
 
-// The picture is 31 wide plus the 6 padding on each side that c_picture_and_status adds
-const AVATAR_WIDTH: f32 = 31.0 + 12.0;
+// The picture plus the 6 padding on each side that c_picture_and_status adds
+const AVATAR_WIDTH: f32 = style::PICTURE_SIZE + 12.0;
 // Where the text starts: the avatar, the row spacing and the message's left padding
 pub const CONTENT_INDENT: f32 = AVATAR_WIDTH + 6.0 + 3.0;
+
+// Puts the smaller time on the name's baseline, iced only centers them
+const TIME_PADDING: Padding = Padding { top: 1.5, right: 0.0, bottom: 0.0, left: 0.0 };
 
 pub const MESSAGE_GAP: f32 = 10.0;
 const MAX_GROUP_GAP_MINUTES: i64 = 5;
@@ -110,23 +112,43 @@ pub fn c_chat_message<'a>(
 
     // Message info bar
 
-    let mut message_info = row![].spacing(10).align_y(Alignment::Center);
+    let mut message_info = row![].spacing(8).align_y(Alignment::Center);
 
     // The day is shown by the divider above the day's first message, so only the time here
     let arrival_time = utils::local_arrival_time(&message).map(|time| time.format("%H:%M").to_string());
 
+    // Next to the time, so it never moves the conversation. A message without a name has it under
+    // the picture, where only the time or the eye fits. Always there, so the tree keeps its shape
+    // when the eye moves on.
+    let mut seen: Option<Element<'a, Message>> = Some(if seen && !(grouped && is_active) {
+        let color = theme.colors.demo_text;
+        let size = if grouped { 12 } else { 14 };
+        tooltip(
+            style::icon(theme, "eye.svg")
+                .width(size)
+                .height(size)
+                .style(move |_, _| svg::Style { color: Some(color) }),
+            c_tooltip(theme, if link_authors { "Seen by everyone" } else { "Seen" }),
+            Position::Top,
+        )
+        .into()
+    } else {
+        space().into()
+    });
+
     if grouped {
         // Keep the content aligned with the first message of the group, showing the time on hover.
-        let mut avatar_space = container(space()).width(AVATAR_WIDTH);
-        if is_active {
-            if let Some(ref time) = arrival_time {
-                avatar_space = container(text(time.clone()).size(11).color(theme.colors.demo_text))
-                    .width(AVATAR_WIDTH)
-                    .padding(padding::top(3))
-                    .align_x(Alignment::Center);
-            }
-        }
-        message_row = message_row.push(avatar_space);
+        let time = arrival_time.clone().filter(|_| is_active).unwrap_or_default();
+        message_row = message_row.push(
+            container(
+                row![text(time).size(11).color(theme.colors.demo_text)]
+                    .push(seen.take())
+                    .align_y(Alignment::Center),
+            )
+            .width(AVATAR_WIDTH)
+            .padding(padding::top(3))
+            .align_x(Alignment::Center),
+        );
     } else if matches!(kind, MessageKind::Html | MessageKind::Text) {
         if let Some(ref user_id) = message.from {
             let display_name =
@@ -149,8 +171,8 @@ pub fn c_chat_message<'a>(
             let user_picture = c_cached_image(
                 identifier.clone(),
                 Message::FetchUserImage(identifier, user_id.clone(), display_name.clone()),
-                31.0,
-                31.0,
+                style::PICTURE_SIZE,
+                style::PICTURE_SIZE,
                 4.0,
             );
 
@@ -164,10 +186,7 @@ pub fn c_chat_message<'a>(
             // Same padding as c_picture_and_status, without the presence badge. Always the same
             // widgets, a link or not, so the tree keeps its shape.
             let mut user_picture = click_area(container(user_picture).padding(6));
-            let name = span::<(), Font>(display_name).font(Font {
-                weight: font::Weight::Bold,
-                ..style::FONT
-            });
+            let name = span::<(), Font>(display_name).font(style::SEMIBOLD);
             let mut name = selectable_rich_text(vec![if person.is_some() { name.link(()) } else { name }])
                 .style(|_| selectable_text::Style {
                     color: None,
@@ -203,11 +222,13 @@ pub fn c_chat_message<'a>(
 
     if !grouped {
         if let Some(time) = arrival_time {
-            message_info = message_info.push(text(time).size(14).color(theme.colors.demo_text));
+            message_info = message_info.push(container(text(time).size(12).color(theme.colors.demo_text)).padding(TIME_PADDING));
         }
         if edited {
             message_info = message_info.push(text("Edited").size(12).color(theme.colors.demo_text));
         }
+
+        message_info = message_info.push(seen.take());
 
         contents_column = contents_column.push(message_info.wrap());
     }
@@ -252,7 +273,10 @@ pub fn c_chat_message<'a>(
                 message.properties.as_ref().and_then(|properties| properties.mentions.as_deref()).unwrap_or_default(),
             ),
             MessageKind::Card => Ok(cards::view(theme, &cards::parsed(&content))),
+            // Plain text has no markup of its own, so its links are marked up here
+            _ if has_link(&content) => parse_message_html(theme, text_to_html(&content), &[]),
             _ => Ok(selectable_text(content)
+                .line_height(style::MESSAGE_LINE_HEIGHT)
                 .style(|_| selectable_text::Style {
                     color: None,
                     selection_color: theme.colors.text_selection,
@@ -360,7 +384,7 @@ pub fn c_chat_message<'a>(
 
                     let reaction_val = emoji_map.get(*base_key);
                     if let Some(reaction_val) = reaction_val {
-                        reaction_text = text(reaction_val.unicode.clone()).font(style::EMOJI_FONT);
+                        reaction_text = text(reaction_val.unicode.clone()).font(style::EMOJI_FONT).size(16);
                     }
 
                     let mut self_has_reacted = false;
@@ -428,8 +452,7 @@ pub fn c_chat_message<'a>(
                             ..Default::default()
                         }),
                         tooltip::Position::Top,
-                    )
-                    .delay(Duration::from_millis(400));
+                    );
 
                     reactions_row = reactions_row.push(reaction_container);
 
@@ -512,25 +535,8 @@ pub fn c_chat_message<'a>(
         container(row![])
     };
 
-    // Always there, so the tree keeps its shape when the eye moves on
-    let seen: Element<'a, Message> = if seen {
-        let color = theme.colors.demo_text;
-        tooltip(
-            style::icon(theme, "eye.svg")
-                .width(14)
-                .height(14)
-                .style(move |_, _| svg::Style { color: Some(color) }),
-            c_tooltip(theme, if link_authors { "Seen by everyone" } else { "Seen" }),
-            Position::Left,
-        )
-        .into()
-    } else {
-        space().into()
-    };
     let message_container = container(
-        row![container(message_row).width(Length::Fill), seen]
-            .spacing(4)
-            .align_y(Alignment::End),
+        container(message_row).width(Length::Fill),
     );
     // Found by its id to scroll it into view
     let message_container = if is_highlighted {

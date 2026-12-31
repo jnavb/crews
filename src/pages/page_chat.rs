@@ -5,12 +5,13 @@ use std::str::FromStr;
 use crate::Message;
 use crate::api::{self, Channel, Chat, Profile, Team};
 use crate::posting;
+use crate::rename::{self, Renaming};
 use crate::chat_list::{ChatList, ChatListEntry, chat_list, is_unread_channel};
 use crate::components::day_divider::c_day_divider;
 use crate::components::new_messages::c_new_messages_below;
 use crate::components::horizontal_line::c_horizontal_line;
 use crate::components::picture_and_status::{c_picture_and_status, c_presence_dot};
-use crate::components::toooltip::{c_tooltip, c_tooltip_shortcut};
+use crate::components::toooltip::{c_tooltip, c_tooltip_shortcut, tooltip};
 use crate::chat_window;
 use crate::read_receipts::{self, ReadUpTo};
 use crate::components::chat_message::{MESSAGE_GAP, continues_previous_message};
@@ -27,10 +28,11 @@ use iced::task::Handle;
 use crate::completion::CompletionList;
 use crate::draft::Draft;
 use crate::widgets::click_area::click_area;
+use crate::widgets::ellipsis::ellipsis;
 use crate::widgets::resize_handle::resize_handle;
-use iced::widget::{Id, column, container, row, space, tooltip};
+use iced::widget::{Id, column, container, hover, row, space, text_input};
 use iced::widget::{scrollable, text};
-use iced::{Alignment, Color, Element, Font, Length, Padding, border, font, padding};
+use iced::{Alignment, Color, Element, Font, Length, Padding, border, padding};
 use indexmap::IndexMap;
 
 // Gap between messages that start a new header and a group's follow-up messages
@@ -104,8 +106,8 @@ fn get_chat_picture<'a>(
         c_cached_image(
             identifier.clone(),
             Message::AuthorizeImage(url.to_string(), identifier),
-            28.0,
-            28.0,
+            style::PICTURE_SIZE,
+            style::PICTURE_SIZE,
             4.0,
         )
     } else {
@@ -138,8 +140,8 @@ fn get_chat_picture<'a>(
             c_cached_image(
                 identifier.clone(),
                 Message::FetchMergedProfilePicture(identifier, member_profiles),
-                28.0,
-                28.0,
+                style::PICTURE_SIZE,
+                style::PICTURE_SIZE,
                 4.0,
             )
         } else {
@@ -153,23 +155,26 @@ fn get_chat_picture<'a>(
 
                     ..Default::default()
                 })
-                .width(28.0)
-                .height(28.0)
+                .width(style::PICTURE_SIZE)
+                .height(style::PICTURE_SIZE)
                 .into()
         }
     }
 }
 
-// The rounded box with the number of other members that Slack shows for group DMs
-fn c_member_count<'a>(theme: &'a style::Theme, count: usize, color: Color) -> Element<'a, Message> {
+// The rounded box with the number of other members that Slack shows for group DMs. Quiet unless the
+// chat is unread, so it isn't taken for a number of messages.
+fn c_member_count<'a>(theme: &'a style::Theme, count: usize, is_unread: bool) -> Element<'a, Message> {
+    let (color, number_color) = if is_unread {
+        (theme.colors.text, theme.colors.foreground)
+    } else {
+        (theme.shades.badge, theme.shades.badge_text)
+    };
     container(
         text(count.to_string())
             .size(11)
-            .color(theme.colors.foreground)
-            .font(Font {
-                weight: font::Weight::Bold,
-                ..style::FONT
-            }),
+            .color(number_color)
+            .font(style::SEMIBOLD),
     )
     .center(16)
     .style(move |_| container::Style {
@@ -182,25 +187,25 @@ fn c_member_count<'a>(theme: &'a style::Theme, count: usize, color: Color) -> El
 
 // Small grey heading above a part of the chat list, like "Channels" in the team list
 fn c_section_heading<'a>(theme: &'a style::Theme, heading: &'a str) -> Element<'a, Message> {
-    container(text(heading).size(14).color(theme.colors.demo_text))
+    container(text(heading).size(12).font(style::MEDIUM).color(theme.colors.demo_text))
         .padding(Padding {
-            top: 8.0,
-            bottom: 2.0,
+            top: 10.0,
+            bottom: 4.0,
             right: 0.0,
             left: 8.0,
         })
         .into()
 }
 
-fn list_item_style(
+pub fn list_item_style(
     theme: &style::Theme,
     is_selected: bool,
     is_hovered: bool,
 ) -> container::Style {
     let background = if is_selected {
-        theme.colors.foreground_button_nobg_selected
+        theme.shades.row_selected
     } else if is_hovered {
-        theme.colors.foreground_button_nobg_hovered
+        theme.shades.row_hovered
     } else {
         theme.colors.foreground
     };
@@ -212,12 +217,11 @@ fn list_item_style(
     }
 }
 
-fn name_font(is_unread: bool) -> Font {
+pub fn name_font(is_unread: bool, is_selected: bool) -> Font {
     if is_unread {
-        Font {
-            weight: font::Weight::Bold,
-            ..style::FONT
-        }
+        style::SEMIBOLD
+    } else if is_selected {
+        style::MEDIUM
     } else {
         style::FONT
     }
@@ -228,14 +232,13 @@ pub const CHAT_LIST_WIDTH: f32 = 230.0;
 pub const CHAT_LIST_MIN_WIDTH: f32 = 180.0;
 pub const CHAT_LIST_MAX_WIDTH: f32 = 480.0;
 
-// Names are cut by character count, about this many pixels each
-const NAME_CHAR_WIDTH: f32 = 7.5;
+// The buttons at the end of the chat's header
+const HEADER_BUTTON: (f32, f32) = (30.0, 30.0);
 
 fn c_chat_row<'a>(
     theme: &'a style::Theme,
     chat: &'a Chat,
     chat_title: String,
-    name_length: usize,
     is_selected: bool,
     users_typing: &HashMap<String, HashMap<String, Handle>>,
     chat_list_options: &'a HashMap<String, bool>,
@@ -243,7 +246,7 @@ fn c_chat_row<'a>(
     me: &'a Profile,
 ) -> Element<'a, Message> {
     let is_unread = !chat.is_read.unwrap_or(true);
-    let name_color = if is_unread {
+    let name_color = if is_unread || is_selected {
         theme.colors.text
     } else {
         theme.colors.demo_text
@@ -253,20 +256,17 @@ fn c_chat_row<'a>(
     let icon: Element<'a, Message> = if chat.is_one_on_one.unwrap_or(false) {
         c_presence_dot(theme, other_member_presence(chat, me, user_presences))
     } else if chat.title.is_some() {
-        text("#").size(17).color(name_color).into()
+        text("#").size(15).color(name_color).into()
     } else {
-        c_member_count(theme, chat.members.len().saturating_sub(1), name_color)
+        c_member_count(theme, chat.members.len().saturating_sub(1), is_unread)
     };
 
     let mut chat_items = row![
         container(icon).center_x(20),
-        text(truncate_name(chat_title, name_length))
-            .color(name_color)
-            .font(name_font(is_unread))
-            .wrapping(text::Wrapping::None),
+        ellipsis(chat_title).color(name_color).font(name_font(is_unread, is_selected)),
     ]
     .spacing(8)
-    .padding(padding::left(8))
+    .padding(Padding { right: 10.0, ..padding::left(8) })
     .align_y(Alignment::Center);
 
     if users_typing.get(&chat.id).map_or(false, |u| !u.is_empty()) {
@@ -295,12 +295,11 @@ fn c_channel_row<'a>(
     theme: &'a style::Theme,
     team: &'a Team,
     channel: &'a Channel,
-    name_length: usize,
     is_selected: bool,
     channel_list_options: &'a HashMap<String, bool>,
 ) -> Element<'a, Message> {
     let is_unread = is_unread_channel(channel);
-    let name_color = if is_unread {
+    let name_color = if is_unread || is_selected {
         theme.colors.text
     } else {
         theme.colors.demo_text
@@ -310,18 +309,15 @@ fn c_channel_row<'a>(
     click_area(
         container(
             row![
-                container(text("#").size(17).color(name_color)).center_x(20),
-                text(truncate_name(channel.display_name.clone(), name_length))
-                    .color(name_color)
-                    .font(name_font(is_unread))
-                    .wrapping(text::Wrapping::None),
+                container(text("#").size(15).color(name_color)).center_x(20),
+                ellipsis(channel.display_name.as_str()).color(name_color).font(name_font(is_unread, is_selected)),
                 text(truncate_name(team.display_name.clone(), 10))
                     .size(12)
                     .color(theme.colors.demo_text)
                     .wrapping(text::Wrapping::None),
             ]
             .spacing(8)
-            .padding(padding::left(8))
+            .padding(Padding { right: 10.0, ..padding::left(8) })
             .align_y(Alignment::Center),
         )
         .style(move |_| list_item_style(theme, is_selected, is_hovered))
@@ -349,11 +345,6 @@ pub fn c_chat_list_panel<'a>(
     search_chats_input_value: &str,
     width: f32,
 ) -> Element<'a, Message> {
-    // The default width fits 24 characters of a chat name, give or take the extra room
-    let extra_chars = ((width - CHAT_LIST_WIDTH) / NAME_CHAR_WIDTH) as isize;
-    let chat_name_length = (24 + extra_chars).max(10) as usize;
-    let channel_name_length = (15 + extra_chars).max(8) as usize;
-
     let mut chats_column = column![].spacing(2).padding(Padding {
         right: 4.0,
         left: 6.0,
@@ -382,7 +373,6 @@ pub fn c_chat_list_panel<'a>(
                         theme,
                         chat,
                         chat_title,
-                        chat_name_length,
                         is_selected,
                         users_typing,
                         chat_list_options,
@@ -394,7 +384,7 @@ pub fn c_chat_list_panel<'a>(
                     if !channel.display_name.to_lowercase().starts_with(&search) {
                         continue;
                     }
-                    c_channel_row(theme, team, channel, channel_name_length, is_selected, channel_list_options)
+                    c_channel_row(theme, team, channel, is_selected, channel_list_options)
                 }
             };
 
@@ -403,20 +393,12 @@ pub fn c_chat_list_panel<'a>(
     }
 
     let chats_scrollable = scrollable(chats_column)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(4)
-                .spacing(0)
-                .scroller_width(4),
-        ))
-        .style(|_, _| theme.stylesheet.scrollable);
+        .direction(style::scrollbar())
+        .style(|_, status| theme.scrollable(status));
 
     let chat_options = column![
         // Search lives in the top bar, this keeps the header lined up with the chat's header
-        container(text("Chats").size(16).font(iced::Font {
-            weight: iced::font::Weight::Bold,
-            ..style::FONT
-        }))
+        container(text("Chats").size(16).font(style::SEMIBOLD))
         .padding(Padding {
             top: 0.0,
             bottom: 0.0,
@@ -485,6 +467,7 @@ pub fn chat<'a>(
     read_up_to: Option<&ReadUpTo>,
     window_size: &(f32, f32),
     chat_list_width: f32,
+    renaming: Option<&'a Renaming>,
 ) -> Element<'a, Message> {
     let mut page = row![].spacing(0);
 
@@ -525,11 +508,7 @@ pub fn chat<'a>(
             })
             .collect();
         let call_button = |icon: &str, tooltip_text: &'a str, with_video: bool| {
-            let mut button = click_area(
-                style::icon(theme, icon)
-                    .width(19)
-                    .height(19),
-            );
+            let mut button = click_area(style::icon_button(theme, icon, 18.0, HEADER_BUTTON));
             if !call_upns.is_empty() {
                 button = button
                     .on_press(Message::LinkClicked(utils::teams_call_link(
@@ -540,13 +519,75 @@ pub fn chat<'a>(
             tooltip(button, c_tooltip(theme, tooltip_text), tooltip::Position::Bottom)
         };
 
+        let actions = {
+            container(
+                row![
+                    call_button("phone.svg", "Call in Teams", false),
+                    call_button("video.svg", "Video Call in Teams", true),
+                    tooltip(
+                        click_area(
+                            style::icon_button(theme, "users-round.svg", 18.0, HEADER_BUTTON)
+                        )
+                        .on_press(Message::ToggleShowChatMembers)
+                        .interaction(iced::mouse::Interaction::Pointer),
+                        c_tooltip_shortcut(theme, "Show Member List", "⌘."),
+                        tooltip::Position::Bottom
+                    ),
+                    tooltip(
+                        click_area(
+                            style::icon_button(theme, "user-round-plus.svg", 18.0, HEADER_BUTTON)
+                        )
+                        .on_press(Message::ToggleShowChatAdd)
+                        .interaction(iced::mouse::Interaction::Pointer),
+                        c_tooltip(theme, "Add Users to DM"),
+                        tooltip::Position::Bottom
+                    ),
+                ]
+                .spacing(4)
+            )
+            .align_right(Length::Fill)
+        };
+
         // Chat page title
 
+        let title: Element<'a, Message> = match renaming {
+            Some(renaming) if renaming.chat_id == current_chat.id => click_area(
+                text_input("Group name", &renaming.name)
+                    .on_input(Message::RenameChanged)
+                    .on_submit(Message::SaveRename)
+                    .id("rename_input")
+                    .size(16)
+                    .font(style::SEMIBOLD)
+                    .padding(padding::vertical(4).horizontal(8))
+                    .width(320)
+                    .style(|_, _| theme.stylesheet.input),
+            )
+            // A click anywhere else leaves the name as it was
+            .on_enter(Message::RenameHover(true))
+            .on_exit(Message::RenameHover(false))
+            .into(),
+            _ => {
+                let title = text(title).size(16).font(style::SEMIBOLD);
+                if rename::can_rename(current_chat) {
+                    let pencil = style::icon(theme, "pencil.svg").width(14).height(14);
+                    // The room for the pencil is always there, so nothing moves when it shows
+                    click_area(hover(
+                        container(title).padding(padding::right(22)),
+                        container(pencil).align_right(Length::Fill).center_y(Length::Fill),
+                    ))
+                    .on_press(Message::StartRename)
+                    .into()
+                } else {
+                    title.into()
+                }
+            }
+        };
+
         let title_row = row![
-            space().width(2),
             picture,
-            space().width(15),
-            text(title),
+            // The title starts where the messages do
+            space().width(12),
+            title,
             // Live status of the other person, the messages don't show it
             if current_chat.is_one_on_one.unwrap_or(false) {
                 row![
@@ -560,57 +601,15 @@ pub fn chat<'a>(
             } else {
                 row![]
             },
-            if let Some(is_one_on_one) = current_chat.is_one_on_one {
-                if !is_one_on_one {
-                    row![
-                        space().width(8),
-                        style::icon(theme, "pencil.svg")
-                            .width(17)
-                            .height(17),
-                    ]
-                } else {
-                    row![]
-                }
-            } else {
-                row![]
-            },
-            container(
-                row![
-                    call_button("phone.svg", "Call in Teams", false),
-                    call_button("video.svg", "Video Call in Teams", true),
-                    tooltip(
-                        click_area(
-                            style::icon(theme, "users-round.svg")
-                                .width(19)
-                                .height(19)
-                        )
-                        .on_press(Message::ToggleShowChatMembers)
-                        .interaction(iced::mouse::Interaction::Pointer),
-                        c_tooltip_shortcut(theme, "Show Member List", "⌘."),
-                        tooltip::Position::Bottom
-                    ),
-                    tooltip(
-                        click_area(
-                            style::icon(theme, "user-round-plus.svg")
-                                .width(19)
-                                .height(19)
-                        )
-                        .on_press(Message::ToggleShowChatAdd)
-                        .interaction(iced::mouse::Interaction::Pointer),
-                        c_tooltip(theme, "Add Users to DM"),
-                        tooltip::Position::Bottom
-                    ),
-                ]
-                .spacing(14)
-            )
-            .align_right(Length::Fill)
+            actions,
         ]
         .padding(Padding {
-            top: 10.0,
-            right: 30.0,
-            bottom: 10.0,
-            left: 14.0,
+            top: 0.0,
+            right: 24.0,
+            bottom: 0.0,
+            left: 17.0,
         })
+        .height(48)
         .align_y(Alignment::Center);
 
         let title_row_container = column![
@@ -710,13 +709,8 @@ pub fn chat<'a>(
                 container(c_new_messages_below(
                     theme,
                     scrollable(message_column)
-                        .direction(scrollable::Direction::Vertical(
-                            scrollable::Scrollbar::new()
-                                .width(4)
-                                .spacing(0)
-                                .scroller_width(4),
-                        ))
-                        .style(|_, _| theme.stylesheet.scrollable)
+                        .direction(style::scrollbar())
+                        .style(|_, status| theme.scrollable(status))
                         // Measured from the bottom, so older messages laid out above don't move
                         // what I'm reading
                         .anchor_bottom()
@@ -798,13 +792,8 @@ pub fn chat<'a>(
 
                 container(
                     scrollable(members_column)
-                        .direction(scrollable::Direction::Vertical(
-                            scrollable::Scrollbar::new()
-                                .width(4)
-                                .spacing(0)
-                                .scroller_width(4),
-                        ))
-                        .style(|_, _| theme.stylesheet.scrollable)
+                        .direction(style::scrollbar())
+                        .style(|_, status| theme.scrollable(status))
                         .id(Id::new("members_column")),
                 )
                 .padding(padding::right(3))
@@ -879,10 +868,10 @@ pub fn chat<'a>(
             ),
         })
         .padding(Padding {
-            left: 8.0,
-            right: 8.0,
+            left: 12.0,
+            right: 12.0,
             top: 0.0,
-            bottom: 6.0,
+            bottom: 12.0,
         });
 
         content_page = content_page.push(message_area);

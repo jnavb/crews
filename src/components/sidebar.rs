@@ -1,41 +1,41 @@
 use std::collections::HashMap;
 
 use iced::alignment::Vertical;
-use iced::widget::svg::Handle;
 use crate::widgets::click_area::{ClickArea, click_area};
 use iced::widget::{
-    column, container, row, scrollable, space, stack, svg, text, tooltip,
+    column, container, row, scrollable, space, stack, svg, text,
 };
-use iced::{Alignment, Border, Element, Length, Padding, padding};
+use iced::{Alignment, Border, Element, Length, Padding, border, padding};
 
 use crate::api::{Profile, Team};
 use crate::components::cached_image::c_cached_image;
 use crate::components::horizontal_line::c_horizontal_line;
 use crate::components::picture_and_status::c_picture_and_status;
 use crate::components::profile::c_profile;
+use crate::components::toooltip::tooltip;
 use crate::components::vertical_line::c_vertical_line;
 use crate::websockets::Presence;
 use crate::widgets::anchored_overlay::anchored_overlay;
 use crate::{Message, Page, team_channel};
 use crate::style;
 
-fn svg_selected<'a>(theme: &style::Theme) -> Element<'a, Message> {
-    let [r, g, b, a] = theme.colors.accent.into_rgba8();
+// Next to the page or team that's open, the same room without it otherwise
+fn c_marker<'a>(theme: &style::Theme, is_open: bool) -> Element<'a, Message> {
+    let color = theme.colors.accent;
+    container(container(space().width(3).height(20)).style(move |_| container::Style {
+        background: is_open.then(|| color.into()),
+        border: Border { radius: border::right(3), ..Default::default() },
+        ..Default::default()
+    }))
+    .width(4)
+    .center_y(38)
+    .into()
+}
 
-    let svg_content = format!(
-        r##"
-        <svg width="4" height="38" viewBox="0 0 4 38" fill="none" xmlns="http://www.w3.org/2000/svg">
-        	<path d="M0 0C2.20914 0 4 1.79086 4 4V34C4 36.2091 2.20914 38 0 38V0Z" fill="rgba({},{},{},{})"/>
-        </svg>
-
-    	"##,
-        r, g, b, a,
-    );
-
-    svg(Handle::from_memory(svg_content.into_bytes()))
-        .width(4)
-        .height(38)
-        .into()
+// Dimmed while another page is open
+fn c_page_icon<'a>(theme: &style::Theme, name: &str, is_open: bool) -> svg::Svg<'a> {
+    let color = if is_open { theme.colors.icon } else { theme.shades.icon };
+    style::icon(theme, name).width(23).height(23).style(move |_, _| svg::Style { color: Some(color) })
 }
 
 // The Cmd+number that opens the place, over the middle of its icon
@@ -103,15 +103,7 @@ pub fn c_sidebar<'a>(
         };
 
         let team_picture = row![
-            if let Page::Team(current_team_id, _) = page {
-                if current_team_id.as_ref().map_or(false, |id| *id == team.id) {
-                    container(svg_selected(theme))
-                } else {
-                    container(space().width(4).height(38))
-                }
-            } else {
-                container(space().width(4).height(38))
-            },
+            c_marker(theme, matches!(page, Page::Team(Some(id), _) if *id == team.id)),
             tooltip(
                 ClickArea::new(picture)
                     .on_press(Message::OpenTeam(team.id.clone(), channel_id.clone()))
@@ -155,10 +147,11 @@ pub fn c_sidebar<'a>(
                     .spacing(0)
                     .scroller_width(0),
             ))
-            .style(|_, _| theme.stylesheet.scrollable),
+            .style(|_, status| theme.scrollable(status)),
     )
     .height(Length::Fill);
 
+    let in_chats = matches!(page, Page::Chat(_, _) | Page::ChannelInChats(_, _));
     let identifier = me.id.clone().replace(":", "");
 
     let user_picture = c_cached_image(
@@ -180,17 +173,11 @@ pub fn c_sidebar<'a>(
             column![
                 column![
                     row![
-                        if let Page::Chat(_, _) | Page::ChannelInChats(_, _) = page {
-                            container(svg_selected(theme))
-                        } else {
-                            container(space().width(4).height(38))
-                        },
+                        c_marker(theme, in_chats),
                         tooltip(
                             container(
                                 click_area({
-                                    let icon = style::icon(theme, "message-square.svg")
-                                        .width(23)
-                                        .height(23);
+                                    let icon = c_page_icon(theme, "message-square.svg", in_chats);
                                     if show_shortcut_numbers {
                                         Element::from(stack![icon, c_shortcut_number(theme, 0, 23.0)])
                                     } else {
@@ -226,17 +213,11 @@ pub fn c_sidebar<'a>(
                     .spacing(16)
                     .align_y(Vertical::Center),
                     row![
-                        if let Page::Activity = page {
-                            container(svg_selected(theme))
-                        } else {
-                            container(space().width(4).height(38))
-                        },
+                        c_marker(theme, matches!(page, Page::Activity)),
                         tooltip(
                             container(
                                 click_area(
-                                    style::icon(theme, "bell.svg")
-                                        .width(23)
-                                        .height(23),
+                                    c_page_icon(theme, "bell.svg", matches!(page, Page::Activity)),
                                 )
                                 .on_press(Message::OpenActivity)
                                 .interaction(iced::mouse::Interaction::Pointer)

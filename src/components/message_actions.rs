@@ -2,15 +2,19 @@ use crate::Message;
 use crate::api::{Emotion, Profile};
 use crate::components::emoji_picker::c_emoji_picker;
 use crate::components::more_options::c_more_options;
-use crate::components::toooltip::c_tooltip;
+use crate::components::toooltip::{c_tooltip, tooltip};
 use crate::style;
 use crate::types::Emoji;
 use crate::utils;
 use crate::widgets::anchored_overlay::anchored_overlay;
 use crate::widgets::click_area::click_area;
-use iced::widget::{container, row, space, text, tooltip};
-use iced::{Alignment, Element, Padding, border, padding};
+use iced::widget::{container, row, text};
+use iced::{Alignment, Element, border, padding};
 use indexmap::IndexMap;
+
+// Of each button. The bar has to fit in a message of one line, which is what the mouse is over.
+const BUTTON: (f32, f32) = (28.0, 24.0);
+const ICON: f32 = 17.0;
 
 // One click away, by their Teams names
 const QUICK_REACTIONS: [(&str, &str); 4] =
@@ -63,11 +67,12 @@ pub fn c_message_actions<'a>(
         actions_row = actions_row.push(
             tooltip(
                 click_area(
-                    container(text(emoji.unicode.clone()).font(style::EMOJI_FONT).size(17))
-                        .padding([0, 4])
+                    container(text(emoji.unicode.clone()).font(style::EMOJI_FONT).size(16))
+                        .center_x(BUTTON.0)
+                        .center_y(BUTTON.1)
                         .style(move |_| container::Style {
-                            background: mine.then(|| theme.colors.foreground_button_nobg_selected.into()),
-                            border: border::rounded(4),
+                            background: mine.then(|| theme.shades.row_selected.into()),
+                            border: border::rounded(6),
                             ..Default::default()
                         }),
                 )
@@ -78,14 +83,11 @@ pub fn c_message_actions<'a>(
             .gap(3),
         );
     }
-    actions_row = actions_row.push(space().width(6));
 
     actions_row = actions_row.push({
         let content = tooltip(
             click_area(
-                style::icon(theme, "smile-plus.svg")
-                    .width(21)
-                    .height(21),
+                style::icon_button(theme, "smile-plus.svg", ICON, BUTTON)
             )
             .on_press(Message::ToggleMessageEmojiPicker(message_id.clone())),
             c_tooltip(theme, "React"),
@@ -120,15 +122,11 @@ pub fn c_message_actions<'a>(
         }
     });
 
-    actions_row = actions_row.push(space().width(6));
-
     if message.from.clone().unwrap_or("none".to_string()) == format!("8:orgid:{}", me.id) {
         actions_row = actions_row.push(
             tooltip(
                 click_area(
-                    style::icon(theme, "pencil.svg")
-                        .width(17)
-                        .height(17),
+                    style::icon_button(theme, "pencil.svg", ICON, BUTTON)
                 )
                 .on_press(Message::EditMessage(message_id.clone())),
                 c_tooltip(theme, "Edit"),
@@ -136,16 +134,13 @@ pub fn c_message_actions<'a>(
             )
             .gap(3),
         );
-        actions_row = actions_row.push(space().width(6));
     }
 
     if can_reply {
         actions_row = actions_row.push(
             tooltip(
                 click_area(
-                    style::icon(theme, "quote.svg")
-                        .width(21)
-                        .height(21),
+                    style::icon_button(theme, "quote.svg", ICON, BUTTON)
                 )
                 .on_press(Message::Reply(crate::draft::DraftReply::of(&message))),
                 c_tooltip(theme, "Reply with quote"),
@@ -153,15 +148,12 @@ pub fn c_message_actions<'a>(
             )
             .gap(3),
         );
-        actions_row = actions_row.push(space().width(6));
     }
 
     actions_row = actions_row.push({
         let content = tooltip(
             click_area(
-                style::icon(theme, "ellipsis.svg")
-                    .width(21)
-                    .height(21),
+                style::icon_button(theme, "ellipsis.svg", ICON, BUTTON)
             )
             .on_press(Message::ToggleShowMoreOptions(message_id.clone())),
             c_tooltip(theme, "More"),
@@ -186,15 +178,10 @@ pub fn c_message_actions<'a>(
     container(
         container(
             container(actions_row)
-                .padding(Padding {
-                    top: 3.0,
-                    right: 6.0,
-                    bottom: 3.0,
-                    left: 6.0,
-                })
+                .padding(2)
                 .style(|_| container::Style {
-                    background: Some(theme.colors.foreground_surface.into()),
-                    border: border::rounded(4),
+                    background: Some(theme.shades.raised.into()),
+                    border: border::rounded(8).width(1).color(theme.colors.line),
                     ..Default::default()
                 }),
         )

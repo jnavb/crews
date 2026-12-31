@@ -137,14 +137,9 @@ pub fn activity<'a>(
 
     let activities_scrollbar = container(
         scrollable(activities_colum)
-            .direction(scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new()
-                    .width(4)
-                    .spacing(0)
-                    .scroller_width(4),
-            ))
+            .direction(style::scrollbar())
             .anchor_bottom()
-            .style(|_, _| theme.stylesheet.scrollable),
+            .style(|_, status| theme.scrollable(status)),
     )
     .padding(Padding {
         top: 8.0,
