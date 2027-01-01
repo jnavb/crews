@@ -26,7 +26,14 @@ pub fn c_top_bar<'a>(theme: &'a Theme, show_search: bool, zoom: f32) -> Element<
                         .opacity(0.6_f32),
                     text("Search").size(13).color(theme.colors.demo_text),
                     space().width(Length::Fill),
-                    text(crate::shortcuts::label("⌘K")).size(12).color(theme.colors.demo_text),
+                    // Drawn like a key
+                    container(text(crate::shortcuts::label("⌘K")).size(11).color(theme.colors.demo_text))
+                        .padding(padding::horizontal(5))
+                        .style(|_| container::Style {
+                            background: Some(theme.colors.foreground.into()),
+                            border: Border { color: theme.colors.line, width: 1.0, radius: 4.into() },
+                            ..Default::default()
+                        }),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),

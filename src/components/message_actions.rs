@@ -1,17 +1,34 @@
 use crate::Message;
-use crate::api::Profile;
+use crate::api::{Emotion, Profile};
 use crate::components::emoji_picker::c_emoji_picker;
 use crate::components::more_options::c_more_options;
-use crate::components::toooltip::c_tooltip;
+use crate::components::toooltip::{c_tooltip, tooltip};
 use crate::style;
 use crate::types::Emoji;
+use crate::utils;
 use crate::widgets::anchored_overlay::anchored_overlay;
 use crate::widgets::click_area::click_area;
-use iced::widget::{container, row, space, tooltip};
-use iced::{Alignment, Element, Padding, border, padding};
+use iced::widget::{container, row, text};
+use iced::{Alignment, Element, border};
 use indexmap::IndexMap;
 
-// Floating bar (edit, reply, react, more) drawn over the top right of a hovered message
+// Of each button
+const BUTTON: (f32, f32) = (28.0, 24.0);
+const ICON: f32 = 17.0;
+
+// One click away, by their Teams names
+const QUICK_REACTIONS: [(&str, &str); 4] =
+    [("like", "Like"), ("heart", "Heart"), ("laugh", "Laugh"), ("surprised", "Surprised")];
+
+// My reaction with this emoji, in any skin tone
+fn my_reaction<'a>(message: &'a crate::api::Message, key: &str, me: &Profile) -> Option<&'a Emotion> {
+    let mri = format!("8:orgid:{}", me.id);
+    message.properties.as_ref()?.emotions.as_ref()?.iter().find(|reaction| {
+        utils::strip_skin_tone_key(&reaction.key) == key && reaction.users.iter().any(|user| user.mri == mri)
+    })
+}
+
+// Floating bar (quick reactions, react, edit, reply, more) at the top right of a hovered message
 pub fn c_message_actions<'a>(
     theme: &'a style::Theme,
     message: &crate::api::Message,
@@ -31,43 +48,46 @@ pub fn c_message_actions<'a>(
 
     let mut actions_row = row![].align_y(Alignment::Center);
 
-    if message.from.clone().unwrap_or("none".to_string()) == format!("8:orgid:{}", me.id) {
-        actions_row = actions_row.push(
-            tooltip(
-                style::icon(theme, "pencil.svg")
-                    .width(17)
-                    .height(17),
-                c_tooltip(theme, "Edit"),
-                tooltip::Position::Top,
-            )
-            .gap(3),
-        );
-        actions_row = actions_row.push(space().width(6));
-    }
-
-    if can_reply {
+    for (key, label) in QUICK_REACTIONS {
+        let Some(emoji) = emoji_map.get(key) else {
+            continue;
+        };
+        // A second click takes it back
+        let mine = my_reaction(message, key, me);
+        let pressed = match mine {
+            Some(reaction) => Message::EmotionClicked(message_id.clone(), reaction.clone()),
+            None => Message::EmojiPickerReaction(
+                key.to_string(),
+                emoji.unicode.clone(),
+                message_id.clone(),
+                thread_id.clone(),
+            ),
+        };
+        let mine = mine.is_some();
         actions_row = actions_row.push(
             tooltip(
                 click_area(
-                    style::icon(theme, "reply.svg")
-                        .width(21)
-                        .height(21),
+                    container(text(emoji.unicode.clone()).font(style::EMOJI_FONT).size(16))
+                        .center_x(BUTTON.0)
+                        .center_y(BUTTON.1)
+                        .style(move |_| container::Style {
+                            background: mine.then(|| theme.shades.row_selected.into()),
+                            border: border::rounded(6),
+                            ..Default::default()
+                        }),
                 )
-                .on_press(Message::Reply(crate::draft::DraftReply::of(&message))),
-                c_tooltip(theme, "Reply"),
+                .on_press(pressed),
+                c_tooltip(theme, label),
                 tooltip::Position::Top,
             )
             .gap(3),
         );
-        actions_row = actions_row.push(space().width(6));
     }
 
     actions_row = actions_row.push({
         let content = tooltip(
             click_area(
-                style::icon(theme, "plus.svg")
-                    .width(21)
-                    .height(21),
+                style::icon_button(theme, "smile-plus.svg", ICON, BUTTON)
             )
             .on_press(Message::ToggleMessageEmojiPicker(message_id.clone())),
             c_tooltip(theme, "React"),
@@ -102,14 +122,38 @@ pub fn c_message_actions<'a>(
         }
     });
 
-    actions_row = actions_row.push(space().width(6));
+    if message.from.clone().unwrap_or("none".to_string()) == format!("8:orgid:{}", me.id) {
+        actions_row = actions_row.push(
+            tooltip(
+                click_area(
+                    style::icon_button(theme, "pencil.svg", ICON, BUTTON)
+                )
+                .on_press(Message::EditMessage(message_id.clone())),
+                c_tooltip(theme, "Edit"),
+                tooltip::Position::Top,
+            )
+            .gap(3),
+        );
+    }
+
+    if can_reply {
+        actions_row = actions_row.push(
+            tooltip(
+                click_area(
+                    style::icon_button(theme, "quote.svg", ICON, BUTTON)
+                )
+                .on_press(Message::Reply(crate::draft::DraftReply::of(&message))),
+                c_tooltip(theme, "Reply with quote"),
+                tooltip::Position::Top,
+            )
+            .gap(3),
+        );
+    }
 
     actions_row = actions_row.push({
         let content = tooltip(
             click_area(
-                style::icon(theme, "ellipsis.svg")
-                    .width(21)
-                    .height(21),
+                style::icon_button(theme, "ellipsis.svg", ICON, BUTTON)
             )
             .on_press(Message::ToggleShowMoreOptions(message_id.clone())),
             c_tooltip(theme, "More"),
@@ -131,24 +175,12 @@ pub fn c_message_actions<'a>(
         }
     });
 
-    container(
-        container(
-            container(actions_row)
-                .padding(Padding {
-                    top: 3.0,
-                    right: 6.0,
-                    bottom: 3.0,
-                    left: 6.0,
-                })
-                .style(|_| container::Style {
-                    background: Some(theme.colors.foreground_surface.into()),
-                    border: border::rounded(4),
-                    ..Default::default()
-                }),
-        )
-        .padding(padding::right(10))
-        .align_y(Alignment::Center),
-    )
-    .align_right(iced::Length::Fill)
-    .into()
+    container(actions_row)
+        .padding(2)
+        .style(|_| container::Style {
+            background: Some(theme.shades.raised.into()),
+            border: border::rounded(8).width(1).color(theme.colors.line),
+            ..Default::default()
+        })
+        .into()
 }
