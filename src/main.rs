@@ -270,6 +270,7 @@ struct Counter {
     revealing_shortcut_numbers: Option<Handle>, // Shows them once Cmd has been held a moment
     back_history: Vec<Page>,
     forward_history: Vec<Page>,
+    moved_in_history: bool, // By the message being handled, which then isn't a new move
     start_chat_selected: usize,
 
     // Teams requested data
@@ -971,7 +972,10 @@ fn app_event(event: Event, status: event::Status, _window: window::Id) -> Option
     }
     match event {
         Event::Window(window::Event::Resized(_))
-        | Event::Mouse(mouse::Event::ButtonReleased(_))
+        | Event::Mouse(
+            mouse::Event::ButtonReleased(_)
+            | mouse::Event::ButtonPressed(mouse::Button::Back | mouse::Button::Forward),
+        )
         | Event::Keyboard(keyboard::Event::KeyPressed { .. })
         | Event::Keyboard(keyboard::Event::KeyReleased { .. })
         | Event::Keyboard(keyboard::Event::ModifiersChanged(_))
@@ -1515,19 +1519,23 @@ impl Counter {
     // Slack-style: typing with nothing focused goes to the message box. Only uncaptured key presses
     // reach here, so another input never has focus; overlays are excluded in case theirs lost it.
     fn types_into_message_area(&self) -> bool {
-        self.can_post()
-            && !self.show_quick_switcher
-            && self.search.is_none()
-            && !self.show_start_chat
-            && !self.show_add_users
-            && !self.show_shortcuts_help
-            && !self.show_settings
-            && !self.show_message_area_emoji_picker
-            && !self.show_message_emoji_picker
-            && !self.show_plus_emoji_picker
-            && !self.show_more_options
-            && !self.show_profile
-            && self.expanded_image.is_none()
+        self.can_post() && !self.is_covered()
+    }
+
+    // Something is open on top of the page
+    fn is_covered(&self) -> bool {
+        self.show_quick_switcher
+            || self.search.is_some()
+            || self.show_start_chat
+            || self.show_add_users
+            || self.show_shortcuts_help
+            || self.show_settings
+            || self.show_message_area_emoji_picker
+            || self.show_message_emoji_picker
+            || self.show_plus_emoji_picker
+            || self.show_more_options
+            || self.show_profile
+            || self.expanded_image.is_some()
     }
 
     // Focuses the message box and adds the text at the end of the draft
@@ -1956,6 +1964,7 @@ impl Counter {
             revealing_shortcut_numbers: None,
             back_history: vec![],
             forward_history: vec![],
+            moved_in_history: false,
             start_chat_selected: 0,
             last_opened_chat: first_chat.clone(),
             kept_in_chat_list: None,
@@ -1992,12 +2001,16 @@ impl Counter {
 
         match &self.page {
             Page::Login => iced::widget::column![
-                c_top_bar(&self.theme, false, self.zoom),
+                c_top_bar(&self.theme, None, self.zoom),
                 login(&self.theme, self.session_expired, self.signing_in, &self.sign_in_error)
             ]
             .into(),
             _ => app(
-                c_top_bar(&self.theme, true, self.zoom),
+                c_top_bar(
+                    &self.theme,
+                    Some((self.can_move_in_history(true), self.can_move_in_history(false))),
+                    self.zoom,
+                ),
                 self.meeting_banner(),
                 c_sidebar(
                     &self.theme,
@@ -2335,11 +2348,6 @@ impl Counter {
         }
 
         let previous_page = self.page.clone();
-        let is_history_move = matches!(
-            message,
-            Message::Shortcut(Shortcut::Back | Shortcut::Forward)
-        );
-
         let task = self.handle_message(message);
         let completion = self.follow_completion();
 
@@ -2350,7 +2358,8 @@ impl Counter {
             self.kept_in_chat_list = None;
         }
 
-        if !is_history_move && !same_place(&previous_page, &self.page) && previous_page != Page::Login
+        let moved_in_history = std::mem::take(&mut self.moved_in_history);
+        if !moved_in_history && !same_place(&previous_page, &self.page) && previous_page != Page::Login
         {
             self.back_history.push(previous_page);
             if self.back_history.len() > MAX_HISTORY {
@@ -2729,8 +2738,15 @@ impl Counter {
                 self.back_history.push(current);
             }
 
+            self.moved_in_history = true;
             return self.navigate_by_key(target, repeat);
         }
+    }
+
+    // Whether back or forward leads anywhere, by the same rules as move_in_history
+    fn can_move_in_history(&self, back: bool) -> bool {
+        let history = if back { &self.back_history } else { &self.forward_history };
+        history.iter().rev().any(|page| !same_place(page, &self.page) && self.page_target(page).is_some())
     }
 
     fn page_target(&self, page: &Page) -> Option<NavTarget> {
@@ -3170,6 +3186,17 @@ impl Counter {
                     Event::Window(window::Event::Resized(size)) => {
                         self.window_width = size.width;
                         self.window_height = size.height;
+                    }
+                    // The mouse's side buttons, like in a browser
+                    Event::Mouse(mouse::Event::ButtonPressed(
+                        button @ (mouse::Button::Back | mouse::Button::Forward),
+                    )) => {
+                        let back = button == mouse::Button::Back;
+                        if back && self.expanded_image.is_some() {
+                            self.expanded_image = None;
+                        } else if self.page != Page::Login && !self.is_covered() {
+                            return self.move_in_history(back, false);
+                        }
                     }
                     Event::Mouse(mouse::Event::ButtonReleased(_button)) => {
                         // Before the switcher closes on a click outside it
