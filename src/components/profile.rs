@@ -4,11 +4,11 @@ use iced::alignment::Vertical;
 use crate::widgets::circle::circle;
 use crate::widgets::click_area::click_area;
 use iced::widget::{Column, column, container, row, space, text};
-use iced::{Border, Color, Element, Font, Padding, border, font};
+use iced::{Border, Color, Element, Padding, border};
 
 use crate::Message;
 use crate::api::Profile;
-use crate::components::cached_image::c_cached_image;
+use crate::components::cached_image::c_person_picture;
 use crate::components::picture_and_status::{c_picture_and_status, c_presence_dot, presence_label};
 use crate::my_status::Choice;
 use crate::websockets::Presence;
@@ -53,7 +53,7 @@ pub fn c_profile<'a>(
 ) -> Element<'a, Message> {
     let identifier = me.id.clone().replace(":", "");
 
-    let user_picture_profile = c_cached_image(
+    let user_picture_profile = c_person_picture(
         identifier.clone(),
         Message::FetchUserImage(
             identifier,
@@ -61,8 +61,6 @@ pub fn c_profile<'a>(
             me.display_name.as_ref().unwrap_or(&"".to_string()).clone(),
         ),
         31.0,
-        31.0,
-        4.0,
     );
 
     // Presences are keyed by MRI
@@ -72,12 +70,9 @@ pub fn c_profile<'a>(
         container(
             column![
                 row![
-                    c_picture_and_status(theme, user_picture_profile, presence, (31.0, 31.0)),
+                    c_picture_and_status(theme, user_picture_profile, presence, (31.0, 31.0), theme.colors.foreground),
                     column![
-                        text(me.display_name.clone().unwrap_or("".to_string())).font(Font {
-                            weight: font::Weight::Bold,
-                            ..style::FONT
-                        }),
+                        text(me.display_name.clone().unwrap_or("".to_string())).font(style::SEMIBOLD),
                         text(me.job_title.clone().unwrap_or("".to_string()))
                             .size(14)
                             .color(theme.colors.demo_text)

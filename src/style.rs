@@ -1,11 +1,13 @@
 use std::str::FromStr;
 
 use iced::{
-    Border, Color, Font, Shadow, border,
+    Border, Color, Element, Font, Shadow, border, font,
     widget::{
-        Svg, container,
+        Svg, container, hover,
         scrollable::{self, AutoScroll},
-        svg, text_input,
+        svg,
+        text::LineHeight,
+        text_input,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -15,6 +17,17 @@ use crate::utils;
 // The app's font family (built by scripts/build-font.py). Spread it into bold/italic variants
 // (`Font { weight: .., ..style::FONT }`), because `Font::default()` is the generic sans-serif family.
 pub const FONT: Font = Font::with_name("Crews Inter");
+
+// Names and headings, and what's slightly stronger than the text around it
+pub const SEMIBOLD: Font = Font { weight: font::Weight::Semibold, ..FONT };
+pub const MEDIUM: Font = Font { weight: font::Weight::Medium, ..FONT };
+
+// Of anything that doesn't set its own
+pub const TEXT_SIZE: f32 = 14.0;
+// Messages get a little more room between their lines than the rest
+pub const MESSAGE_LINE_HEIGHT: LineHeight = LineHeight::Relative(20.0 / TEXT_SIZE);
+// The person's picture next to a message, and the chat's above them
+pub const PICTURE_SIZE: f32 = 31.0;
 
 // Emoji go through the color emoji font explicitly: Inter has monochrome glyphs for some of
 // them (e.g. U+2764 of the red heart), which would otherwise win and render as a white outline.
@@ -26,7 +39,7 @@ pub const EMOJI_FONT: Font = Font::with_name("Noto Color Emoji");
 #[derive(Debug)]
 pub struct Stylesheet {
     pub input: text_input::Style,
-    pub scrollable: scrollable::Style,
+    scrollable: scrollable::Style,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -67,10 +80,48 @@ pub struct Colors {
     pub icon: Color,
 }
 
+// Quieter versions of the theme's colors, mixed from them so they suit every theme
+#[derive(Debug, Clone, Copy)]
+pub struct Shades {
+    pub icon: Color, // Of a button until it's pointed at
+    pub scroller: Color,
+    pub scroller_active: Color,
+    pub row_hovered: Color,
+    pub row_selected: Color,
+    pub badge: Color,
+    pub badge_text: Color,
+    pub day_line: Color,
+    pub quote_text: Color,
+    pub raised: Color, // What floats over the conversation
+}
+
+impl Shades {
+    fn new(name: ThemeName, colors: &Colors) -> Shades {
+        // High contrast only softens what still stands out afterwards
+        let strong = name == ThemeName::HighContrast;
+        let pick = |normal: f32, high_contrast: f32| if strong { high_contrast } else { normal };
+        let on_background = |amount| mix(colors.text, colors.background, amount);
+        let on_foreground = |amount| mix(colors.text, colors.foreground, amount);
+        Shades {
+            icon: mix(colors.icon, colors.background, pick(if name.is_light() { 0.22 } else { 0.3 }, 0.0)),
+            scroller: on_background(pick(0.76, 0.35)),
+            scroller_active: on_background(pick(0.58, 0.0)),
+            row_hovered: on_foreground(pick(0.94, 0.86)),
+            row_selected: on_foreground(pick(0.87, 0.78)),
+            badge: on_foreground(pick(0.84, 0.7)),
+            badge_text: on_foreground(pick(0.24, 0.0)),
+            day_line: mix(colors.line, colors.background, pick(0.55, 0.0)),
+            quote_text: on_background(pick(0.2, 0.0)),
+            raised: if name.is_light() { Color::WHITE } else { mix(colors.background, Color::WHITE, 0.06) },
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Theme {
     pub name: ThemeName,
     pub colors: Colors,
+    pub shades: Shades,
     pub stylesheet: Stylesheet,
 }
 
@@ -206,6 +257,8 @@ pub fn build_theme(name: ThemeName, accent: Option<Accent>) -> Theme {
         colors.text_selection = mix(colors.background, color, if light { 0.3 } else { 0.45 });
     }
 
+    let shades = Shades::new(name, &colors);
+
     let stylesheet = Stylesheet {
         input: text_input::Style {
             background: colors.foreground_surface.into(),
@@ -221,10 +274,10 @@ pub fn build_theme(name: ThemeName, accent: Option<Accent>) -> Theme {
                 ..Default::default()
             },
             vertical_rail: scrollable::Rail {
-                background: Some(colors.foreground.into()),
+                background: None,
                 border: border::rounded(10),
                 scroller: scrollable::Scroller {
-                    background: colors.accent.into(),
+                    background: shades.scroller.into(),
                     border: border::rounded(10),
                 },
             },
@@ -248,13 +301,54 @@ pub fn build_theme(name: ThemeName, accent: Option<Accent>) -> Theme {
         },
     };
 
-    Theme { name, colors, stylesheet }
+    Theme { name, colors, shades, stylesheet }
+}
+
+impl Theme {
+    // Brighter while the scrollbar is pointed at or dragged
+    pub fn scrollable(&self, status: scrollable::Status) -> scrollable::Style {
+        let mut style = self.stylesheet.scrollable;
+        if matches!(
+            status,
+            scrollable::Status::Hovered { is_vertical_scrollbar_hovered: true, .. }
+                | scrollable::Status::Dragged { is_vertical_scrollbar_dragged: true, .. }
+        ) {
+            style.vertical_rail.scroller.background = self.shades.scroller_active.into();
+        }
+        style
+    }
+}
+
+// The scrollbar of every list
+pub fn scrollbar() -> scrollable::Direction {
+    scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(6).spacing(0).scroller_width(6))
 }
 
 // An icon from images/, painted in the theme's icon color
 pub fn icon<'a>(theme: &Theme, name: &str) -> Svg<'a> {
     let color = theme.colors.icon;
     svg(utils::get_image_dir().join(name)).style(move |_, _| svg::Style { color: Some(color) })
+}
+
+// An icon in the middle of its button, dimmed until the button is pointed at
+pub fn icon_button<'a, Message: 'a>(theme: &Theme, name: &str, icon_size: f32, size: (f32, f32)) -> Element<'a, Message> {
+    let layer = |color: Color, background: Option<Color>| {
+        container(
+            svg(utils::get_image_dir().join(name))
+                .width(icon_size)
+                .height(icon_size)
+                .style(move |_, _| svg::Style { color: Some(color) }),
+        )
+        .center_x(size.0)
+        .center_y(size.1)
+        .style(move |_| container::Style {
+            background: background.map(Into::into),
+            border: border::rounded(6),
+            ..Default::default()
+        })
+    };
+    // Opaque, as it's drawn over the dimmed one
+    hover(layer(theme.shades.icon, None), layer(theme.colors.icon, Some(theme.shades.row_selected)))
 }
 
 fn crews_dark() -> Colors {
@@ -272,11 +366,11 @@ fn crews_dark() -> Colors {
         tooltip: hex("#29292A"),
         status_available: hex("#4db255"),
         status_offline: hex("#696c65"),
-        status_busy: hex("#a92622"),
-        status_away: hex("#ed9612"),
+        status_busy: hex("#D9544F"),
+        status_away: hex("#DB9A35"),
         status_out_of_office: hex("#B4009E"),
         message_hovered: hex("#2A2929"),
-        text: Color::WHITE,
+        text: hex("#ECEAEA"),
         text_link: hex("#767df5"),
         text_code: hex("#FFAF5F"),
         text_code_block: hex("#8FD18A"),
@@ -289,7 +383,7 @@ fn crews_dark() -> Colors {
         reminder: hex("#183A30"),
         reminder_now: hex("#3A2A17"),
         error: hex("#3D1C1B"),
-        icon: Color::WHITE,
+        icon: hex("#DEDBDB"),
     }
 }
 

@@ -1,8 +1,26 @@
+use std::time::Duration;
+
 use crate::{Message, style::Theme};
 use iced::{
     Alignment, Border, Element, Padding,
     widget::{container, row, text},
 };
+
+// Long enough not to flash while the mouse just passes over
+const DELAY: Duration = Duration::from_millis(250);
+
+pub mod tooltip {
+    pub use iced::widget::tooltip::Position;
+}
+
+// iced's, after a moment
+pub fn tooltip<'a>(
+    content: impl Into<Element<'a, Message>>,
+    tip: impl Into<Element<'a, Message>>,
+    position: tooltip::Position,
+) -> iced::widget::Tooltip<'a, Message> {
+    iced::widget::tooltip(content, tip, position).delay(DELAY)
+}
 
 pub fn c_tooltip<'a>(theme: &'a Theme, message: impl text::IntoFragment<'a>) -> Element<'a, Message> {
     c_tooltip_box(theme, text(message).wrapping(text::Wrapping::WordOrGlyph), 150.0)

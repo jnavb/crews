@@ -1,6 +1,6 @@
 use chrono::{DateTime, Local, Utc};
 use iced::widget::{container, row, space, text};
-use iced::{Alignment, Border, Element, Font, Length, font, padding};
+use iced::{Alignment, Border, Element, Length, padding};
 
 use crate::api::CalendarEvent;
 use crate::calendar::{join_url, location, parse_graph_time, reminder_key};
@@ -62,10 +62,7 @@ pub fn c_meeting_banner<'a>(
         style::icon(theme, "clock.svg")
             .width(16)
             .height(16),
-        text(title.to_string()).size(13).font(Font {
-            weight: font::Weight::Bold,
-            ..style::FONT
-        }),
+        text(title.to_string()).size(13).font(style::SEMIBOLD),
         text(when).size(13).color(theme.colors.demo_text),
     ]
     .spacing(10)
@@ -93,10 +90,7 @@ pub fn c_meeting_banner<'a>(
     if let Some(url) = join {
         content = content.push(
             click_area(
-                container(text("Join").size(12).color(theme.colors.foreground).font(Font {
-                    weight: font::Weight::Bold,
-                    ..style::FONT
-                }))
+                container(text("Join").size(12).color(theme.colors.foreground).font(style::SEMIBOLD))
                 .padding(padding::vertical(4).horizontal(12))
                 .style(|_| container::Style {
                     background: Some(theme.colors.accent.into()),

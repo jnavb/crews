@@ -12,7 +12,7 @@ from pathlib import Path
 from fontTools.ttLib import TTFont
 
 FAMILY = "Crews Inter"
-STYLES = ["Regular", "Bold", "Italic", "BoldItalic"]
+STYLES = ["Regular", "Medium", "SemiBold", "Bold", "Italic", "BoldItalic"]
 
 inter_dir = Path(sys.argv[1])
 out_dir = Path(__file__).resolve().parent.parent / "resources"
