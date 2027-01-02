@@ -104,6 +104,10 @@ pub async fn conversations(_token: &AccessToken, thread_id: &str, message_id: &O
     })
 }
 
+pub async fn last_message(_token: &AccessToken, thread_id: &str) -> Result<Option<Message>> {
+    Ok(FIXTURES.conversations(thread_id).messages.into_iter().next())
+}
+
 pub async fn team_conversations(
     _token: &AccessToken,
     _team_id: &str,

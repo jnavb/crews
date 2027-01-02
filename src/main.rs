@@ -34,6 +34,7 @@ mod read_receipts;
 mod region;
 mod rename;
 mod search;
+mod self_chat;
 mod settings;
 mod shortcuts;
 mod token_store;
@@ -56,7 +57,7 @@ use api::{
     AccessToken, Chat, Conversations, DriveFolder, File, Profile, Team, TeamConversations,
     authorize_image, authorize_merged_profile_picture, authorize_profile_picture,
     authorize_team_picture, channel_files_folder, consumption_horizon, conversations,
-    create_org_view_link, calendar_view, fetch_federated, learn_region, read_positions, me, media_service_url, send_message,
+    create_org_view_link, calendar_view, fetch_federated, last_message, learn_region, read_positions, me, media_service_url, send_message,
     sharepoint_download_file, substrate_search, team_conversations, teams_me, upload_drive_file, upload_image, users,
 };
 use attachments::{DraftAttachments, DraftFile, FileDestination, Pasted};
@@ -463,6 +464,7 @@ pub enum Message {
     GotUsers(HashMap<String, Profile>, Profile),
     GotOutsideNames(Vec<String>, Option<Vec<Profile>>), // The MRIs asked for, None when that failed
     GotUserDetails(Vec<Team>, Vec<Chat>),
+    GotSelfChat(Option<api::Message>), // Its last message
     GotCalendarEvents(Option<Vec<api::CalendarEvent>>),
 
     // Meeting reminders
@@ -565,7 +567,19 @@ fn user_details_task(
     access_tokens: Arc<RwLock<HashMap<String, AccessToken>>>,
     tenant: &str,
 ) -> Task<Message> {
-    authed_task(
+    let self_chat = authed_task(
+        Arc::clone(&access_tokens),
+        "https://ic3.teams.office.com/.default",
+        tenant,
+        |token| async move {
+            last_message(&token, self_chat::ID).await.unwrap_or_else(|e| {
+                eprintln!("Failed to fetch the chat with myself: {}", e);
+                None
+            })
+        },
+        Message::GotSelfChat,
+    );
+    let details = authed_task(
         access_tokens,
         "https://chatsvcagg.teams.microsoft.com/.default",
         tenant,
@@ -586,7 +600,8 @@ fn user_details_task(
             Some((teams, chats)) => Message::GotUserDetails(teams, chats),
             None => Message::DoNothing(()),
         },
-    )
+    );
+    Task::batch([details, self_chat])
 }
 
 fn init_tasks(
@@ -1835,6 +1850,8 @@ impl Counter {
         );
         chats.retain(|chat| !org_boundary::has_outside_guests(chat, &user_profiles));
         let profile = get_cache::<Profile>("me.json").unwrap_or(Profile::default());
+
+        self_chat::place(&mut chats, &profile.id, None);
 
         // If the user doesn't have a refresh token, prompt them to the login page.
         let has_refresh_token = access_tokens.read().unwrap().get("refresh_token").is_some();
@@ -3621,7 +3638,7 @@ impl Counter {
                 };
                 let conversation_id = conversation_id.clone();
 
-                if conversation_id.starts_with("draft:") {
+                if conversation_id.starts_with("draft:") || conversation_id == self_chat::ID {
                     return Task::none();
                 }
 
@@ -4522,6 +4539,7 @@ impl Counter {
                 let outside = before.into_values().filter(outside_names::is_outside);
                 outside_names::add(&mut self.users, outside);
                 self.me = profile;
+                self_chat::place(&mut self.chats, &self.me.id, None);
                 self.drop_chats_with_outside_guests();
                 Task::batch([self.subscribe_to_presences(), self.look_up_outside_names()])
             }
@@ -4539,9 +4557,13 @@ impl Counter {
             }
             Message::GotUserDetails(teams, chats) => {
                 self.teams = teams;
-                // Drafts only exist here
-                let drafts = self.chats.drain(..).filter(|chat| chat.id.starts_with("draft:"));
-                self.chats = drafts.chain(chats).collect();
+                // Drafts only exist here, and Teams doesn't list the chat with myself
+                let kept = self
+                    .chats
+                    .drain(..)
+                    .filter(|chat| chat.id.starts_with("draft:") || self_chat::is_self_chat(chat));
+                self.chats = kept.chain(chats).collect();
+                self_chat::place(&mut self.chats, &self.me.id, None);
                 self.drop_chats_with_outside_guests();
                 outside_names::forget_strangers(&mut self.users, &self.chats);
                 for message in std::mem::take(&mut self.unnotified) {
@@ -4578,6 +4600,10 @@ impl Counter {
                     }
                 }
                 presences
+            }
+            Message::GotSelfChat(last_message) => {
+                self_chat::place(&mut self.chats, &self.me.id, last_message);
+                Task::none()
             }
             // UI initiated
             Message::OpenActivity => {

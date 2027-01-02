@@ -6,6 +6,7 @@ use crate::api::{
     CalendarView, Chat, Conversation, Conversations, Message, Profile, Team, TeamConversations,
     UserDetails,
 };
+use crate::self_chat;
 use crate::websockets::Presences;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::Deserialize;
@@ -260,6 +261,8 @@ impl Fixtures {
                     let mut pair: Vec<&str> = spec.members.iter().map(|m| ids[m.as_str()].as_str()).collect();
                     pair.sort();
                     format!("19:{}_{}@unq.gbl.spaces", pair[0], pair[1])
+                } else if spec.members == [org.me.as_str()] {
+                    self_chat::ID.to_string()
                 } else {
                     format!("19:{:016x}@thread.v2", xxh3_64(spec.key.as_bytes()))
                 };
@@ -285,6 +288,8 @@ impl Fixtures {
                     "tenantId": TENANT_ID,
                 }))
             })
+            // Like Teams, which has it but doesn't list it
+            .filter(|chat: &Chat| !self_chat::is_self_chat(chat))
             .collect();
 
         let mut channel_threads = HashMap::new();
