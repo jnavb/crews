@@ -14,6 +14,11 @@ pub enum MessageAreaAction {
     List,
     OrderedList,
     Mention,
+    // From the right click menu
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

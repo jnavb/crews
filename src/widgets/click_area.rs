@@ -16,6 +16,8 @@ pub fn click_area<'a, Message: 'a>(
 pub struct ClickArea<'a, Message> {
     content: Element<'a, Message>,
     on_press: Option<Message>,
+    // Built on the click, as it may hold a whole message
+    on_right_press: Option<Box<dyn Fn() -> Message + 'a>>,
     on_enter: Option<Message>,
     on_exit: Option<Message>,
     on_move_in: Option<Message>,
@@ -40,6 +42,7 @@ impl<'a, Message> ClickArea<'a, Message> {
         ClickArea {
             content: content.into(),
             on_press: None,
+            on_right_press: None,
             on_enter: None,
             on_exit: None,
             on_move_in: None,
@@ -51,6 +54,11 @@ impl<'a, Message> ClickArea<'a, Message> {
 
     pub fn on_press(mut self, message: Message) -> Self {
         self.on_press = Some(message);
+        self
+    }
+
+    pub fn on_right_press(mut self, message: impl Fn() -> Message + 'a) -> Self {
+        self.on_right_press = Some(Box::new(message));
         self
     }
 
@@ -199,6 +207,13 @@ where
                 if self.on_press.is_some() && cursor.is_over(bounds) {
                     state.is_pressed = true;
                     shell.capture_event();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                if let Some(on_right_press) = &self.on_right_press
+                    && cursor.is_over(bounds)
+                {
+                    shell.publish(on_right_press());
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {

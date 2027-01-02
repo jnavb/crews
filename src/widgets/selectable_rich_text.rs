@@ -46,6 +46,7 @@ where
     align_y: alignment::Vertical,
     class: Theme::Class<'a>,
     on_link: Option<Box<dyn Fn(Link) -> Message + 'a>>,
+    on_link_right_press: Option<Box<dyn Fn(Link) -> Message + 'a>>,
 }
 
 impl<'a, Message, Link, Theme, Renderer> Rich<'a, Message, Link, Theme, Renderer>
@@ -67,6 +68,7 @@ where
             align_y: alignment::Vertical::Top,
             class: Theme::default(),
             on_link: None,
+            on_link_right_press: None,
         }
     }
 
@@ -166,6 +168,11 @@ where
     /// Sets the message handler for link clicks on the [`Rich`] text.
     pub fn on_link(mut self, on_link: impl Fn(Link) -> Message + 'a) -> Self {
         self.on_link = Some(Box::new(on_link));
+        self
+    }
+
+    pub fn on_link_right_press(mut self, on_press: impl Fn(Link) -> Message + 'a) -> Self {
+        self.on_link_right_press = Some(Box::new(on_press));
         self
     }
 }
@@ -342,6 +349,15 @@ where
                     });
                 } else {
                     state.interaction = Interaction::Idle;
+                }
+            }
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                if let Some(on_press) = &self.on_link_right_press
+                    && let Some(position) = cursor.position_in(bounds)
+                    && let Some(span) = state.paragraph.hit_span(position)
+                    && let Some(link) = self.spans.get(span).and_then(|span| span.link.clone())
+                {
+                    shell.publish(on_press(link));
                 }
             }
             iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))

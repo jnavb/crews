@@ -610,7 +610,8 @@ pub fn c_chat_message<'a>(
     .on_enter(Message::ShowChatMessageOptions(message.id.clone().unwrap()))
     .on_exit(Message::StopShowChatMessageOptions(
         message.id.clone().unwrap()
-    ));
+    ))
+    .on_right_press(move || Message::MessageRightClicked(Box::new(message.clone()), can_reply));
 
     return Some(message_stack.into());
 }

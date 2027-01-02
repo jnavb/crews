@@ -2,6 +2,7 @@ pub mod anchored_overlay;
 pub mod centered_overlay;
 pub mod circle;
 pub mod click_area;
+pub mod context_menu;
 pub mod ellipsis;
 pub mod gif;
 pub mod raised;

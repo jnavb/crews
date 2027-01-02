@@ -722,9 +722,11 @@ fn walk_html<'a>(
                             .into(),
                     );
                 } else if let Some(href) = link_href.clone() {
+                    let copied = href.clone();
                     flow.inline(
                         selectable_rich_text(spans).line_height(style::MESSAGE_LINE_HEIGHT)
                             .on_link(move |_| Message::LinkClicked(href.clone()))
+                            .on_link_right_press(move |_| Message::LinkRightClicked(copied.clone()))
                             .style(move |_| selectable_text::Style {
                                 color: None,
                                 selection_color: selection_color,
