@@ -5,6 +5,7 @@ use iced::{Element, Event, Length, Point, Rectangle, Renderer, Size, Vector};
 use iced::touch;
 
 use crate::Theme;
+use crate::widgets::raised::is_over_bar;
 
 pub fn click_area<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
@@ -20,12 +21,15 @@ pub struct ClickArea<'a, Message> {
     on_enter: Option<Message>,
     on_exit: Option<Message>,
     on_move_in: Option<Message>,
+    on_overhang: Option<Message>,
+    covered: bool,
     interaction: Option<mouse::Interaction>,
 }
 
 #[derive(Default)]
 struct State {
     is_hovered: bool,
+    is_over_overhang: bool,
     is_pressed: bool,
     // Whether on_move_in has fired since the cursor last left
     moved_in: bool,
@@ -42,6 +46,8 @@ impl<'a, Message> ClickArea<'a, Message> {
             on_enter: None,
             on_exit: None,
             on_move_in: None,
+            on_overhang: None,
+            covered: false,
             interaction: None,
         }
     }
@@ -70,6 +76,19 @@ impl<'a, Message> ClickArea<'a, Message> {
     // opens under a still cursor, so it doesn't steal a selection made with the keyboard.
     pub fn on_move_in(mut self, message: Message) -> Self {
         self.on_move_in = Some(message);
+        self
+    }
+
+    // For a `raised` content: it stays hovered while the mouse is on the bar's part that sticks
+    // out, and says so on every move there. That comes after the on_enter of what is behind it.
+    pub fn on_overhang(mut self, message: Message) -> Self {
+        self.on_overhang = Some(message);
+        self
+    }
+
+    // Keeps the mouse from the content, as something else sticks out over it
+    pub fn covered(mut self, covered: bool) -> Self {
+        self.covered = covered;
         self
     }
 
@@ -141,7 +160,7 @@ where
             &mut tree.children[0],
             event,
             layout,
-            cursor,
+            if self.covered { cursor.levitate() } else { cursor },
             renderer,
             clipboard,
             shell,
@@ -157,19 +176,28 @@ where
         let cursor_position = cursor.position();
 
         if state.cursor_position != cursor_position || state.bounds != bounds {
-            let was_hovered = state.is_hovered;
-            state.is_hovered = cursor.is_over(bounds);
+            // Back from the overhang counts as entering again
+            let was_hovered = state.is_hovered && !state.is_over_overhang;
+            let was_anywhere = state.is_hovered;
+            state.is_over_overhang =
+                self.on_overhang.is_some() && !cursor.is_over(bounds) && is_over_bar(layout, cursor);
+            state.is_hovered = cursor.is_over(bounds) || state.is_over_overhang;
             state.cursor_position = cursor_position;
             state.bounds = bounds;
 
             match (&self.on_enter, &self.on_exit) {
-                (Some(on_enter), _) if state.is_hovered && !was_hovered => {
+                (Some(on_enter), _) if cursor.is_over(bounds) && !was_hovered => {
                     shell.publish(on_enter.clone());
                 }
-                (_, Some(on_exit)) if !state.is_hovered && was_hovered => {
+                (_, Some(on_exit)) if !state.is_hovered && was_anywhere => {
                     shell.publish(on_exit.clone());
                 }
                 _ => {}
+            }
+            if state.is_over_overhang
+                && let Some(on_overhang) = &self.on_overhang
+            {
+                shell.publish(on_overhang.clone());
             }
         }
 
