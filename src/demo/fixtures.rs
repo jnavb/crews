@@ -55,6 +55,8 @@ struct Person {
     id: String,
     name: String,
     title: String,
+    // Only for someone from another organization
+    company: Option<String>,
     presence: String,
 }
 
@@ -235,7 +237,8 @@ impl Fixtures {
                     "jobTitle": person.title,
                     "mail": mail,
                     "userPrincipalName": mail,
-                    "companyName": org.company,
+                    "companyName": person.company.as_ref().unwrap_or(&org.company),
+                    "isShortProfile": person.company.is_some(),
                     "officeLocation": "Lisbon",
                 }));
                 (profile.id.clone(), profile)

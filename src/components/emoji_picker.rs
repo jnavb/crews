@@ -1,15 +1,14 @@
 use crate::completion;
 use crate::emoji_usage;
 use crate::components::horizontal_line::c_horizontal_line;
-use crate::components::toooltip::c_tooltip;
+use crate::components::toooltip::{c_tooltip, tooltip};
 use crate::style::{self, Theme};
 use crate::types::Emoji;
 use crate::Message;
 use crate::widgets::click_area::click_area;
-use iced::widget::{Id, column, container, row, scrollable, text, text_input, tooltip};
+use iced::widget::{Id, column, container, row, scrollable, text, text_input};
 use iced::{Border, Element, Length, Padding};
 use indexmap::IndexMap;
-use std::time::Duration;
 
 const PICKER_WIDTH: f32 = 420.0;
 // An emoji is 38 wide with 2 padding around, and the scrollbar takes 4 off the width
@@ -43,7 +42,6 @@ where
         c_tooltip(theme, format!(":{}:", completion::emoji_name(emoji_id))),
         tooltip::Position::Top,
     )
-    .delay(Duration::from_millis(400))
     .into()
 }
 
@@ -120,15 +118,10 @@ where
             column![emoji_row.wrap()]
         })
         .height(400)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(4)
-                .spacing(0)
-                .scroller_width(4),
-        ))
+        .direction(style::scrollbar())
         .width(PICKER_WIDTH)
         .id(Id::new("emoji_column"))
-        .style(|_, _| theme.stylesheet.scrollable),
+        .style(|_, status| theme.scrollable(status)),
     )
     .padding(5);
 

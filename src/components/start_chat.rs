@@ -223,13 +223,8 @@ pub fn c_start_chat<'a>(
                     right: 8.0
                 }),
                 scrollable(result_column)
-                    .direction(scrollable::Direction::Vertical(
-                        scrollable::Scrollbar::new()
-                            .width(4)
-                            .spacing(0)
-                            .scroller_width(4),
-                    ))
-                    .style(|_, _| theme.stylesheet.scrollable)
+                    .direction(crate::style::scrollbar())
+                    .style(|_, status| theme.scrollable(status))
                     .id(Id::new("members_column"))
             ]
             .spacing(6),

@@ -40,6 +40,11 @@ pub fn is_outside(profile: &Profile) -> bool {
     profile.is_short_profile == Some(true)
 }
 
+/// Whether they're from another organization, guests in mine included.
+pub fn is_from_elsewhere(profile: &Profile) -> bool {
+    is_outside(profile) || profile.user_principal_name.as_deref().is_some_and(|name| name.contains("#EXT#"))
+}
+
 /// Adds the profiles the directory doesn't have.
 pub fn add(users: &mut HashMap<String, Profile>, outside: impl IntoIterator<Item = Profile>) {
     for profile in outside {
@@ -61,6 +66,14 @@ pub fn forget_strangers(users: &mut HashMap<String, Profile>, chats: &[Chat]) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn guests_and_other_tenants_are_from_elsewhere() {
+        let guest = Profile { user_principal_name: Some("ann_fabrikam.com#EXT#@contoso.com".into()), ..Default::default() };
+        assert!(is_from_elsewhere(&guest));
+        assert!(is_from_elsewhere(&outsider("ann", "Ann").unwrap()));
+        assert!(!is_from_elsewhere(&colleague("bob").1));
+    }
 
     fn chat(members: &[&str]) -> Chat {
         let members: Vec<_> = members.iter().map(|id| json!({ "mri": format!("8:orgid:{id}") })).collect();

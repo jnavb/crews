@@ -1,22 +1,22 @@
 use chrono::{DateTime, Local, Utc};
 use iced::{
-    Color, Element, Font, font,
+    Color, Element,
     widget::{
         column, container, stack,
         svg::{Handle, Svg},
-        text, tooltip,
+        text,
     },
 };
 
-use crate::components::toooltip::c_tooltip_box;
+use crate::components::toooltip::{c_tooltip_box, tooltip};
 use crate::utils::day_label;
 use crate::websockets::{Note, PresenceInfo};
-use crate::widgets::circle::circle;
+use crate::widgets::circle::{circle, ring};
 use crate::{Message, style, style::Theme, websockets::Presence};
 
-fn svg_availible<'a>(theme: &Theme) -> Element<'a, Message> {
+fn svg_availible<'a>(theme: &Theme, surround: Color) -> Element<'a, Message> {
     let [r, g, b, a] = theme.colors.status_available.into_rgba8();
-    let [r1, g1, b1, a1] = theme.colors.foreground.into_rgba8();
+    let [r1, g1, b1, a1] = surround.into_rgba8();
 
     let svg_content = format!(
         r##"
@@ -32,9 +32,9 @@ fn svg_availible<'a>(theme: &Theme) -> Element<'a, Message> {
     Svg::new(Handle::from_memory(svg_content.into_bytes())).into()
 }
 
-fn svg_away<'a>(theme: &Theme) -> Element<'a, Message> {
+fn svg_away<'a>(theme: &Theme, surround: Color) -> Element<'a, Message> {
     let [r, g, b, a] = theme.colors.status_away.into_rgba8();
-    let [r1, g1, b1, a1] = theme.colors.foreground.into_rgba8();
+    let [r1, g1, b1, a1] = surround.into_rgba8();
 
     let svg_content = format!(
         r##"
@@ -55,9 +55,9 @@ fn svg_away<'a>(theme: &Theme) -> Element<'a, Message> {
     Svg::new(Handle::from_memory(svg_content.into_bytes())).into()
 }
 
-fn svg_busy<'a>(theme: &Theme) -> Element<'a, Message> {
+fn svg_busy<'a>(theme: &Theme, surround: Color) -> Element<'a, Message> {
     let [r, g, b, a] = theme.colors.status_busy.into_rgba8();
-    let [r1, g1, b1, a1] = theme.colors.foreground.into_rgba8();
+    let [r1, g1, b1, a1] = surround.into_rgba8();
 
     let svg_content = format!(
         r##"
@@ -73,9 +73,9 @@ fn svg_busy<'a>(theme: &Theme) -> Element<'a, Message> {
     Svg::new(Handle::from_memory(svg_content.into_bytes())).into()
 }
 
-fn svg_offline<'a>(theme: &Theme) -> Element<'a, Message> {
+fn svg_offline<'a>(theme: &Theme, surround: Color) -> Element<'a, Message> {
     let [r, g, b, a] = theme.colors.status_offline.into_rgba8();
-    let [r1, g1, b1, a1] = theme.colors.foreground.into_rgba8();
+    let [r1, g1, b1, a1] = surround.into_rgba8();
 
     let svg_content = format!(
         r##"
@@ -91,9 +91,9 @@ fn svg_offline<'a>(theme: &Theme) -> Element<'a, Message> {
 }
 
 // Teams' out of office badge: an arrow pointing left
-fn svg_out_of_office<'a>(theme: &Theme) -> Element<'a, Message> {
+fn svg_out_of_office<'a>(theme: &Theme, surround: Color) -> Element<'a, Message> {
     let [r, g, b, a] = theme.colors.status_out_of_office.into_rgba8();
-    let [r1, g1, b1, a1] = theme.colors.foreground.into_rgba8();
+    let [r1, g1, b1, a1] = surround.into_rgba8();
 
     let svg_content = format!(
         r##"
@@ -114,15 +114,16 @@ pub fn c_picture_and_status<'a>(
     picture: Element<'a, Message>,
     presence: Option<&Presence>, // If presence is unknown
     picture_size: (f32, f32),
+    surround: Color, // What is behind the picture, for the gap around the badge
 ) -> Element<'a, Message> {
     let badge = container(stack![
         container(picture).padding(6),
         container(match status(presence) {
-            Status::Available => svg_availible(theme),
-            Status::Busy => svg_busy(theme),
-            Status::Away => svg_away(theme),
-            Status::OutOfOffice => svg_out_of_office(theme),
-            Status::Offline => svg_offline(theme),
+            Status::Available => svg_availible(theme, surround),
+            Status::Busy => svg_busy(theme, surround),
+            Status::Away => svg_away(theme, surround),
+            Status::OutOfOffice => svg_out_of_office(theme, surround),
+            Status::Offline => svg_offline(theme, surround),
         })
         .width(picture_size.0 + 12.0)
         .height(picture_size.1 + 12.0)
@@ -271,10 +272,7 @@ fn with_presence_tooltip<'a>(
         None => ("Status unknown".to_string(), Vec::new()),
     };
     let dimmed = theme.colors.demo_text;
-    let body = column![text(title).font(Font {
-        weight: font::Weight::Bold,
-        ..style::FONT
-    })]
+    let body = column![text(title).font(style::SEMIBOLD)]
     .extend(lines.into_iter().map(|line| {
         text(line)
             .wrapping(text::Wrapping::WordOrGlyph)
@@ -299,7 +297,10 @@ fn presence_color(theme: &Theme, presence: Option<&Presence>) -> Color {
 
 // Slack style status dot, used in place of a profile picture
 pub fn c_presence_dot<'a>(theme: &Theme, presence: Option<&Presence>) -> Element<'a, Message> {
-    with_presence_tooltip(theme, circle(4.5, presence_color(theme, presence)), presence)
+    let color = presence_color(theme, presence);
+    // Offline also has another shape, not only another color
+    let dot = if status(presence) == Status::Offline { ring(4.5, 1.75, color) } else { circle(4.5, color) };
+    with_presence_tooltip(theme, dot, presence)
 }
 
 #[cfg(test)]
