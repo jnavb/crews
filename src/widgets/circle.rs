@@ -8,16 +8,21 @@ use iced::{Color, Element, Length, Rectangle, Size};
 pub struct Circle {
     radius: f32,
     color: Color,
+    line: Option<f32>, // How wide the line of a hollow one is
 }
 
 impl Circle {
     pub fn new(radius: f32, color: Color) -> Self {
-        Self { radius, color }
+        Self { radius, color, line: None }
     }
 }
 
 pub fn circle(radius: f32, color: Color) -> Circle {
     Circle::new(radius, color)
+}
+
+pub fn ring(radius: f32, line: f32, color: Color) -> Circle {
+    Circle { line: Some(line), ..Circle::new(radius, color) }
 }
 
 impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer> for Circle
@@ -53,10 +58,10 @@ where
         renderer.fill_quad(
             renderer::Quad {
                 bounds: layout.bounds(),
-                border: border::rounded(self.radius),
+                border: border::rounded(self.radius).width(self.line.unwrap_or(0.0)).color(self.color),
                 ..renderer::Quad::default()
             },
-            self.color,
+            if self.line.is_some() { Color::TRANSPARENT } else { self.color },
         );
     }
 }

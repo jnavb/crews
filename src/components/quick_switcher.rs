@@ -8,9 +8,9 @@ use crate::pages::page_chat::get_chat_title;
 use crate::widgets::click_area::click_area;
 use crate::{Message, NavTarget, style, style::Theme};
 use iced::{
-    Alignment, Border, Element, Font, Length, Padding,
+    Alignment, Border, Element, Length, Padding,
     alignment::Vertical,
-    border, font,
+    border,
     widget::{Id, column, container, row, scrollable, text, text_input},
 };
 
@@ -255,10 +255,7 @@ pub fn c_quick_switcher<'a>(
                     theme,
                     row![
                         container(text(item.title).font(if item.is_unread {
-                            Font {
-                                weight: font::Weight::Bold,
-                                ..style::FONT
-                            }
+                            style::SEMIBOLD
                         } else {
                             style::FONT
                         }))
@@ -357,13 +354,8 @@ pub fn c_palette<'a>(
     hint: String,
 ) -> Element<'a, Message> {
     let mut list = scrollable(list)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(4)
-                .spacing(0)
-                .scroller_width(4),
-        ))
-        .style(|_, _| theme.stylesheet.scrollable)
+        .direction(style::scrollbar())
+        .style(|_, status| theme.scrollable(status))
         .id(Id::new(list_id))
         .height(Length::Fill);
     if let Some(on_scroll) = on_scroll {

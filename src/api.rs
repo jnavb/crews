@@ -644,6 +644,26 @@ pub async fn consumption_horizon(
     }
 }
 
+// How far each member has read a chat
+// Scope: https://ic3.teams.office.com/.default
+pub async fn read_positions(
+    token: &AccessToken,
+    thread_id: &str,
+) -> Result<crate::read_receipts::ReadUpTo, Box<dyn std::error::Error>> {
+    let url = format!("{}/v1/threads/{}/consumptionhorizons", region::urls().chat_service, thread_id);
+    if LOG_REQUESTS {
+        println!("Log: GET {}", url);
+    }
+
+    let res = CLIENT.get(url).bearer_auth(&token.value).send().await?;
+    let status = res.status();
+    if status.is_success() {
+        Ok(crate::read_receipts::parse(&res.json().await?))
+    } else {
+        Err(format!("Status code: {}, Response body: {}", status, res.text().await?).into())
+    }
+}
+
 // Api: Emea v2
 // Scope: https://chatsvcagg.teams.microsoft.com/.default
 pub async fn fetch_short_profile(
@@ -1951,6 +1971,25 @@ pub async fn add_member(
         );
         Err(error_message.into())
     }
+}
+
+// Names a group chat, for everyone in it
+pub async fn rename_chat(token: &AccessToken, thread_id: &str, name: &str) -> Result<(), String> {
+    let url = format!("{}/v1/threads/{}/properties?name=topic", region::urls().chat_service, thread_id);
+
+    if LOG_REQUESTS {
+        println!("Log: PUT {}", url);
+    }
+
+    let res = CLIENT
+        .put(url)
+        .bearer_auth(&token.value)
+        .json(&serde_json::json!({ "topic": name }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if res.status().is_success() { Ok(()) } else { Err(status_error(res).await.to_string()) }
 }
 
 // Giphy's media servers, the only place a gif in a message is fetched from, so a message can't

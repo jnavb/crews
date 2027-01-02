@@ -23,6 +23,7 @@ mod components;
 #[cfg(feature = "demo")]
 mod demo;
 mod mcp;
+mod message_hover;
 mod message_kind;
 mod notifications;
 mod org_boundary;
@@ -30,7 +31,9 @@ mod outside_names;
 mod parsing;
 mod posting;
 mod presence_http;
+mod read_receipts;
 mod region;
+mod rename;
 mod search;
 mod settings;
 mod shortcuts;
@@ -54,7 +57,7 @@ use api::{
     AccessToken, Chat, Conversations, DriveFolder, File, Profile, Team, TeamConversations,
     authorize_image, authorize_merged_profile_picture, authorize_profile_picture,
     authorize_team_picture, channel_files_folder, consumption_horizon, conversations,
-    create_org_view_link, calendar_view, fetch_federated, learn_region, me, media_service_url, send_message,
+    create_org_view_link, calendar_view, fetch_federated, learn_region, read_positions, me, media_service_url, send_message,
     sharepoint_download_file, substrate_search, team_conversations, teams_me, upload_drive_file, upload_image, users,
 };
 use attachments::{DraftAttachments, DraftFile, FileDestination, Pasted};
@@ -101,6 +104,7 @@ use websockets::{
     websockets_subscription,
 };
 
+use crate::message_hover::MessageHover;
 use crate::api::{
     ChatMember, Conversation, Emotion, EmotionUser, add_member, delete_message, edit_message,
     message_property, start_thread,
@@ -202,7 +206,7 @@ struct Counter {
 
     // UI state
     reply_options: HashMap<String, bool>, // String is the conversation id
-    chat_message_options: HashMap<String, bool>, // String is the message id
+    message_hover: MessageHover,
     chat_list_options: HashMap<String, bool>, // String is the chat id
     channel_list_options: HashMap<String, bool>, // String is the channel id
     team_conversations: HashMap<String, TeamConversations>, // String is the team id
@@ -240,6 +244,7 @@ struct Counter {
     is_in_more_options: bool,
     is_in_profile: bool,
     show_add_users: bool,
+    renaming: Option<rename::Renaming>,
     show_start_chat: bool,
     show_quick_switcher: bool,
     quick_switcher_query: String,
@@ -266,6 +271,7 @@ struct Counter {
     revealing_shortcut_numbers: Option<Handle>, // Shows them once Cmd has been held a moment
     back_history: Vec<Page>,
     forward_history: Vec<Page>,
+    moved_in_history: bool, // By the message being handled, which then isn't a new move
     start_chat_selected: usize,
 
     // Teams requested data
@@ -279,6 +285,7 @@ struct Counter {
     activities: Vec<api::Message>,
     websockets_connection_info: Option<ConnectionInfo>,
     activity_reports: device_presence::Reports,
+    read_up_to: HashMap<String, read_receipts::ReadUpTo>, // String is the chat id
     outside_names_asked: HashSet<String>, // MRIs, see outside_names
     presence_subscriptions: HashSet<String>, // MRIs asked for on the current websocket connection
     calendar_events: Vec<api::CalendarEvent>,
@@ -320,6 +327,7 @@ pub enum Message {
     ToggleReplyOptions(String),
     ShowChatMessageOptions(String),
     StopShowChatMessageOptions(String),
+    EnterMessageBar(String), // Its part over the message above
     ExpandImage(String, String),
     StopExpandImage,
     SearchTeamsContentChanged(String),
@@ -402,6 +410,12 @@ pub enum Message {
     DownloadedFile(Option<String>),
     ToggleShowChatMembers,
     ToggleShowChatAdd,
+    StartRename,
+    RenameChanged(String),
+    RenameHover(bool),
+    SaveRename,
+    // The chat, the name it had, and how it went
+    Renamed(String, Option<String>, Result<(), String>),
     ToggleUserCheckbox(bool, String),
     ToggleMessageAreaEmojiPicker,
     ToggleMessageEmojiPicker(String),
@@ -460,6 +474,8 @@ pub enum Message {
     // Websockets
     WSConnected(ConnectionInfo),
     GotWSMessage(WebsocketMessage),
+    ReadUpdate, // Somebody read a chat
+    GotReadPositions(String, read_receipts::ReadUpTo), // String is the chat id
     GotWSPresences(Presences),
     TypingTimeoutFinished(String, String),
 
@@ -957,7 +973,10 @@ fn app_event(event: Event, status: event::Status, _window: window::Id) -> Option
     }
     match event {
         Event::Window(window::Event::Resized(_))
-        | Event::Mouse(mouse::Event::ButtonReleased(_))
+        | Event::Mouse(
+            mouse::Event::ButtonReleased(_)
+            | mouse::Event::ButtonPressed(mouse::Button::Back | mouse::Button::Forward),
+        )
         | Event::Keyboard(keyboard::Event::KeyPressed { .. })
         | Event::Keyboard(keyboard::Event::KeyReleased { .. })
         | Event::Keyboard(keyboard::Event::ModifiersChanged(_))
@@ -1501,19 +1520,23 @@ impl Counter {
     // Slack-style: typing with nothing focused goes to the message box. Only uncaptured key presses
     // reach here, so another input never has focus; overlays are excluded in case theirs lost it.
     fn types_into_message_area(&self) -> bool {
-        self.can_post()
-            && !self.show_quick_switcher
-            && self.search.is_none()
-            && !self.show_start_chat
-            && !self.show_add_users
-            && !self.show_shortcuts_help
-            && !self.show_settings
-            && !self.show_message_area_emoji_picker
-            && !self.show_message_emoji_picker
-            && !self.show_plus_emoji_picker
-            && !self.show_more_options
-            && !self.show_profile
-            && self.expanded_image.is_none()
+        self.can_post() && !self.is_covered()
+    }
+
+    // Something is open on top of the page
+    fn is_covered(&self) -> bool {
+        self.show_quick_switcher
+            || self.search.is_some()
+            || self.show_start_chat
+            || self.show_add_users
+            || self.show_shortcuts_help
+            || self.show_settings
+            || self.show_message_area_emoji_picker
+            || self.show_message_emoji_picker
+            || self.show_plus_emoji_picker
+            || self.show_more_options
+            || self.show_profile
+            || self.expanded_image.is_some()
     }
 
     // Focuses the message box and adds the text at the end of the draft
@@ -1723,6 +1746,47 @@ impl Counter {
         )
     }
 
+    fn fetch_read_positions(&self, chat_id: String) -> Task<Message> {
+        if chat_id.starts_with("draft:") {
+            return Task::none();
+        }
+        authed_task(
+            self.access_tokens.clone(),
+            "https://ic3.teams.office.com/.default",
+            &self.tenant,
+            move |token| async move {
+                match read_positions(&token, &chat_id).await {
+                    Ok(read) => Some((chat_id, read)),
+                    Err(e) => {
+                        eprintln!("Failed to fetch how far a chat was read: {}", e);
+                        None
+                    }
+                }
+            },
+            |result| match result {
+                Some((chat_id, read)) => Message::GotReadPositions(chat_id, read),
+                None => Message::DoNothing(()),
+            },
+        )
+    }
+
+    // While my last message in the open chat isn't seen yet
+    fn refresh_read_positions(&self) -> Task<Message> {
+        if let Page::Chat(Some(chat_id), _) = &self.page
+            && let Some(chat) = self.chats.iter().find(|chat| &chat.id == chat_id)
+            && let Some(messages) = self.chat_conversations.get(chat_id)
+            && read_receipts::is_waiting(
+                chat,
+                messages,
+                self.read_up_to.get(chat_id).unwrap_or(&HashMap::new()),
+                &format!("8:orgid:{}", self.me.id),
+            )
+        {
+            return self.fetch_read_positions(chat_id.clone());
+        }
+        Task::none()
+    }
+
     fn look_up_outside_names(&mut self) -> Task<Message> {
         // Until the directory loads, everyone would look like an outsider
         if self.users.values().all(outside_names::is_outside) {
@@ -1819,7 +1883,7 @@ impl Counter {
             scrollbar_percentage_scroll: 1.0,
             new_messages_below: None,
             older_pages: channel_history::OlderPages::default(),
-            chat_message_options: HashMap::new(),
+            message_hover: MessageHover::default(),
             chat_list_options: HashMap::new(),
             channel_list_options: HashMap::new(),
             users_typing_timeouts: HashMap::new(),
@@ -1827,6 +1891,7 @@ impl Counter {
             last_team_channels: HashMap::new(),
             websockets_connection_info: None,
             activity_reports: device_presence::Reports::default(),
+            read_up_to: HashMap::new(),
             outside_names_asked: HashSet::new(),
             presence_subscriptions: HashSet::new(),
             user_presences: HashMap::new(),
@@ -1873,6 +1938,7 @@ impl Counter {
             is_in_emoji_picker: false,
             is_in_centered_overlay: false,
             show_add_users: false,
+            renaming: None,
             show_start_chat: false,
             show_quick_switcher: false,
             quick_switcher_query: String::new(),
@@ -1899,6 +1965,7 @@ impl Counter {
             revealing_shortcut_numbers: None,
             back_history: vec![],
             forward_history: vec![],
+            moved_in_history: false,
             start_chat_selected: 0,
             last_opened_chat: first_chat.clone(),
             kept_in_chat_list: None,
@@ -1935,12 +2002,16 @@ impl Counter {
 
         match &self.page {
             Page::Login => iced::widget::column![
-                c_top_bar(&self.theme, false, self.zoom),
+                c_top_bar(&self.theme, None, self.zoom),
                 login(&self.theme, self.session_expired, self.signing_in, &self.sign_in_error)
             ]
             .into(),
             _ => app(
-                c_top_bar(&self.theme, true, self.zoom),
+                c_top_bar(
+                    &self.theme,
+                    Some((self.can_move_in_history(true), self.can_move_in_history(false))),
+                    self.zoom,
+                ),
                 self.meeting_banner(),
                 c_sidebar(
                     &self.theme,
@@ -1989,8 +2060,9 @@ impl Counter {
                             &self.search_emojis_input_value,
                             &self.emoji_map,
                             &self.users,
+                            &self.user_presences,
                             &self.me,
-                            &self.chat_message_options,
+                            &self.message_hover,
                             &self.show_more_options,
                             &self.more_menu_message_id,
                             &self.show_message_emoji_picker,
@@ -2037,7 +2109,7 @@ impl Counter {
                             &self.teams,
                             self.kept_in_chat_list.as_deref(),
                             &conversation,
-                            &self.chat_message_options,
+                            &self.message_hover,
                             &self.chat_list_options,
                             &self.channel_list_options,
                             &self.search_emojis_input_value,
@@ -2063,8 +2135,10 @@ impl Counter {
                             &self.search_highlight,
                             self.new_messages_below_count(),
                             self.chat_pages,
+                            current_chat_id.as_ref().and_then(|chat_id| self.read_up_to.get(chat_id)),
                             &(self.window_width, self.window_height),
                             self.chat_list_width,
+                            self.renaming.as_ref(),
                         )
                     }
                     Page::ChannelInChats(team_id, channel_id) => {
@@ -2099,8 +2173,9 @@ impl Counter {
                             &self.search_emojis_input_value,
                             &self.emoji_map,
                             &self.users,
+                            &self.user_presences,
                             &self.me,
-                            &self.chat_message_options,
+                            &self.message_hover,
                             &self.show_more_options,
                             &self.more_menu_message_id,
                             &self.show_message_emoji_picker,
@@ -2136,8 +2211,9 @@ impl Counter {
                         &self.search_emojis_input_value,
                         &self.emoji_map,
                         &self.users,
+                        &self.user_presences,
                         &self.me,
-                        &self.chat_message_options,
+                        &self.message_hover,
                         &self.show_more_options,
                         &self.more_menu_message_id,
                         &self.show_message_emoji_picker,
@@ -2273,11 +2349,6 @@ impl Counter {
         }
 
         let previous_page = self.page.clone();
-        let is_history_move = matches!(
-            message,
-            Message::Shortcut(Shortcut::Back | Shortcut::Forward)
-        );
-
         let task = self.handle_message(message);
         let completion = self.follow_completion();
 
@@ -2288,7 +2359,8 @@ impl Counter {
             self.kept_in_chat_list = None;
         }
 
-        if !is_history_move && !same_place(&previous_page, &self.page) && previous_page != Page::Login
+        let moved_in_history = std::mem::take(&mut self.moved_in_history);
+        if !moved_in_history && !same_place(&previous_page, &self.page) && previous_page != Page::Login
         {
             self.back_history.push(previous_page);
             if self.back_history.len() > MAX_HISTORY {
@@ -2667,8 +2739,15 @@ impl Counter {
                 self.back_history.push(current);
             }
 
+            self.moved_in_history = true;
             return self.navigate_by_key(target, repeat);
         }
+    }
+
+    // Whether back or forward leads anywhere, by the same rules as move_in_history
+    fn can_move_in_history(&self, back: bool) -> bool {
+        let history = if back { &self.back_history } else { &self.forward_history };
+        history.iter().rev().any(|page| !same_place(page, &self.page) && self.page_target(page).is_some())
     }
 
     fn page_target(&self, page: &Page) -> Option<NavTarget> {
@@ -3109,6 +3188,17 @@ impl Counter {
                         self.window_width = size.width;
                         self.window_height = size.height;
                     }
+                    // The mouse's side buttons, like in a browser
+                    Event::Mouse(mouse::Event::ButtonPressed(
+                        button @ (mouse::Button::Back | mouse::Button::Forward),
+                    )) => {
+                        let back = button == mouse::Button::Back;
+                        if back && self.expanded_image.is_some() {
+                            self.expanded_image = None;
+                        } else if self.page != Page::Login && !self.is_covered() {
+                            return self.move_in_history(back, false);
+                        }
+                    }
                     Event::Mouse(mouse::Event::ButtonReleased(_button)) => {
                         // Before the switcher closes on a click outside it
                         let save_alias =
@@ -3117,6 +3207,15 @@ impl Counter {
                             } else {
                                 Task::none()
                             };
+
+                        // On its own, as this click may also open something
+                        if let Some(renaming) = &mut self.renaming {
+                            if renaming.just_opened {
+                                renaming.just_opened = false;
+                            } else if !renaming.is_hovered {
+                                self.renaming = None;
+                            }
+                        }
 
                         if self.just_opened_overlay {
                             self.just_opened_overlay = false;
@@ -3290,7 +3389,9 @@ impl Counter {
                             }
                         }
                         Key::Named(Named::Escape) => {
-                            if self.show_settings {
+                            if self.renaming.is_some() {
+                                self.renaming = None;
+                            } else if self.show_settings {
                                 self.show_settings = false;
                             } else if self.show_shortcuts_help {
                                 self.show_shortcuts_help = false;
@@ -3347,7 +3448,9 @@ impl Counter {
                     }) => match key {
                         // For some reason when pressing escape while focusing an input doesn't cause a KeyPressed event.
                         Key::Named(Named::Escape) => {
-                            if self.cancel_alias_edit() {
+                            if self.renaming.take().is_some() {
+                                return focus(Id::new("message_area"));
+                            } else if self.cancel_alias_edit() {
                                 return focus(Id::new("quick_switcher_input"));
                             } else if self.search.is_some() {
                                 self.search = None;
@@ -3878,11 +3981,15 @@ impl Counter {
                 Task::none()
             }
             Message::ShowChatMessageOptions(message_id) => {
-                self.chat_message_options.insert(message_id, true);
+                self.message_hover.enter(message_id);
                 Task::none()
             }
             Message::StopShowChatMessageOptions(message_id) => {
-                self.chat_message_options.remove(&message_id);
+                self.message_hover.leave(&message_id);
+                Task::none()
+            }
+            Message::EnterMessageBar(message_id) => {
+                self.message_hover.enter_bar(message_id);
                 Task::none()
             }
             Message::ExpandImage(identifier, image_type) => {
@@ -4253,7 +4360,7 @@ impl Counter {
                     self.settings = settings;
                     self.apply_theme();
                 }
-                Task::batch([read, refetch, self.check_system_appearance()])
+                Task::batch([read, refetch, self.refresh_read_positions(), self.check_system_appearance()])
             }
             Message::ToggleShowProfile => {
                 // We need to hide the other overlays.
@@ -4683,18 +4790,20 @@ impl Counter {
                 }
             },
             Message::GotChatConversations(thread_id, conversations) => {
+                let read = self.fetch_read_positions(thread_id.clone());
                 self.chat_conversations
                     .insert(thread_id, conversations.messages);
                 if self.search_scroll_pending {
-                    search::scroll_to_hit()
+                    Task::batch([read, search::scroll_to_hit()])
                 } else {
-                    Task::none()
+                    read
                 }
             }
             Message::GotChatConversationsFirst(thread_id, conversations) => {
+                let read = self.fetch_read_positions(thread_id.clone());
                 self.chat_conversations
                     .insert(thread_id, conversations.messages);
-                self.snap_to_open()
+                Task::batch([read, self.snap_to_open()])
             }
             Message::OnScroll(viewport) => {
                 // Anchored at the bottom, so the offset is the distance from the bottom
@@ -5156,6 +5265,70 @@ impl Counter {
                     Task::none()
                 }
             }
+            Message::StartRename => {
+                let Page::Chat(Some(chat_id), _) = &self.page else {
+                    return Task::none();
+                };
+                let Some(chat) = self.chats.iter().find(|chat| &chat.id == chat_id) else {
+                    return Task::none();
+                };
+                self.renaming = Some(rename::Renaming {
+                    chat_id: chat_id.clone(),
+                    name: chat.title.clone().unwrap_or_default(),
+                    is_hovered: false,
+                    just_opened: true,
+                });
+                Task::batch([
+                    focus(Id::new("rename_input")),
+                    iced::widget::operation::select_all(Id::new("rename_input")),
+                ])
+            }
+            Message::RenameChanged(name) => {
+                if let Some(renaming) = &mut self.renaming {
+                    renaming.name = name;
+                }
+                Task::none()
+            }
+            Message::RenameHover(is_hovered) => {
+                if let Some(renaming) = &mut self.renaming {
+                    renaming.is_hovered = is_hovered;
+                }
+                Task::none()
+            }
+            Message::SaveRename => {
+                let focus_message_area = focus(Id::new("message_area"));
+                let Some(rename::Renaming { chat_id, name, .. }) = self.renaming.take() else {
+                    return Task::none();
+                };
+                let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == chat_id) else {
+                    return Task::none();
+                };
+                let Some(name) = rename::new_name(&name, chat.title.as_deref()) else {
+                    return focus_message_area;
+                };
+                // Shown right away, and taken back if Teams doesn't accept it
+                let before = chat.title.replace(name.clone());
+                let renamed = chat_id.clone();
+                Task::batch([
+                    focus_message_area,
+                    authed_task(
+                        self.access_tokens.clone(),
+                        "https://ic3.teams.office.com/.default",
+                        &self.tenant,
+                        move |token| async move { api::rename_chat(&token, &chat_id, &name).await },
+                        move |result| Message::Renamed(renamed, before, result),
+                    ),
+                ])
+            }
+            Message::Renamed(_, _, Ok(())) => Task::none(),
+            Message::Renamed(chat_id, before, Err(e)) => {
+                eprintln!("Failed to rename the chat: {}", e);
+                if let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == chat_id) {
+                    chat.title = before;
+                }
+                self.send_errors.insert(chat_id, "Couldn't rename the group".to_string());
+                Task::none()
+            }
             Message::ToggleShowChatAdd => {
                 self.search_users_input_value = String::new();
                 self.just_opened_overlay = true;
@@ -5327,9 +5500,8 @@ impl Counter {
                 if let Some(message) = if thread_id.ends_with("@thread.tacv2") {
                     self.team_conversations
                         .get_mut(&thread_id)
-                        .unwrap()
-                        .reply_chains
-                        .iter_mut()
+                        .into_iter()
+                        .flat_map(|team| team.reply_chains.iter_mut())
                         .find_map(|conversation| {
                             conversation
                                 .messages
@@ -5339,21 +5511,19 @@ impl Counter {
                 } else {
                     self.chat_conversations
                         .get_mut(&thread_id)
-                        .unwrap()
-                        .iter_mut()
+                        .into_iter()
+                        .flatten()
                         .find(|message| message.id.as_ref().unwrap() == &message_id)
                 } {
                     if let Some(properties) = message.properties.as_mut() {
-                        if let Some(emotions) = properties.emotions.as_mut() {
-                            emotions.push(Emotion {
-                                key: emoji_id,
-                                users: vec![EmotionUser {
-                                    mri: format!("8:orgid:{}", self.me.id.clone()),
-                                    time: time as u64,
-                                    value: "".to_string(),
-                                }],
-                            });
-                        }
+                        properties.emotions.get_or_insert_default().push(Emotion {
+                            key: emoji_id,
+                            users: vec![EmotionUser {
+                                mri: format!("8:orgid:{}", self.me.id.clone()),
+                                time: time as u64,
+                                value: "".to_string(),
+                            }],
+                        });
                     }
                 };
 
@@ -5833,6 +6003,12 @@ impl Counter {
                 Task::none()
             }
 
+            Message::ReadUpdate => self.refresh_read_positions(),
+            Message::GotReadPositions(chat_id, read) => {
+                self.read_up_to.insert(chat_id, read);
+                Task::none()
+            }
+
             // Websockets
             Message::WSConnected(info) => {
                 self.websockets_connection_info = Some(info);
@@ -6222,7 +6398,11 @@ impl Counter {
                 Task::none()
             }
             Message::CalendarTick => {
-                let activity = self.report_activity();
+                let mut activity = self.report_activity();
+                // In case the websocket didn't say so
+                if self.window_focused {
+                    activity = Task::batch([activity, self.refresh_read_positions()]);
+                }
                 // Wall clock instead of Instant, so a refresh is due right after the Mac wakes up
                 let now = Utc::now();
                 if now - self.calendar_requested_at >= calendar::CALENDAR_REFRESH {
@@ -6270,6 +6450,7 @@ impl Counter {
                     WebsocketResponse::Connected(info) => Message::WSConnected(info),
                     WebsocketResponse::Message(value) => Message::GotWSMessage(value),
                     WebsocketResponse::Presences(value) => Message::GotWSPresences(value),
+                    WebsocketResponse::ReadUpdate => Message::ReadUpdate,
                     WebsocketResponse::AuthExpired => Message::AuthExpired,
                     WebsocketResponse::Other(_value) => Message::DoNothing(()),
                 },
@@ -6352,10 +6533,13 @@ pub fn main() -> iced::Result {
             },
             ..Default::default()
         })
+        .settings(iced::Settings { default_text_size: style::TEXT_SIZE.into(), ..Default::default() })
         .subscription(Counter::subscription)
         .theme(Counter::theme)
         .scale_factor(|state: &Counter| state.zoom)
         .font(include_bytes!("../resources/CrewsInter-Regular.ttf").as_slice())
+        .font(include_bytes!("../resources/CrewsInter-Medium.ttf").as_slice())
+        .font(include_bytes!("../resources/CrewsInter-SemiBold.ttf").as_slice())
         .font(include_bytes!("../resources/CrewsInter-Bold.ttf").as_slice())
         .font(include_bytes!("../resources/CrewsInter-Italic.ttf").as_slice())
         .font(include_bytes!("../resources/CrewsInter-BoldItalic.ttf").as_slice())
