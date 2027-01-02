@@ -3,6 +3,7 @@ use crate::completion::CompletionList;
 use crate::draft::{Draft, DraftReply, SpanHighlighter};
 use iced::widget::text_editor::{Binding, KeyPress, Motion, Status};
 use crate::widgets::click_area::click_area;
+use crate::widgets::code_boxes::code_boxes;
 use iced::widget::{
     column, container, image, rich_text, row, space, span, stack, text, text_editor,
     text_input, };
@@ -38,7 +39,7 @@ pub fn c_message_area<'a>(
     let has_selection = message_area_content.selection().is_some();
     let completing = completion.is_some();
 
-    let editor = container(
+    let editor = container(code_boxes(
         text_editor(message_area_content.content())
             .id("message_area")
             .highlight_with::<SpanHighlighter>(message_area_content.highlights(theme), |format, _| *format)
@@ -53,15 +54,17 @@ pub fn c_message_area<'a>(
             .key_binding(move |key_press| {
                 message_area_key_binding(key_press, has_selection, completing, editing)
             })
-            .placeholder(placeholder)
+            .placeholder(if message_area_content.in_code_block() { "Code".to_string() } else { placeholder })
             .style(|_, _| text_editor::Style {
                 background: iced::Color::TRANSPARENT.into(),
                 border: border::rounded(4),
                 placeholder: theme.colors.demo_text,
                 value: theme.colors.text,
                 selection: theme.colors.text_selection,
-            })
-    )
+            }),
+        message_area_content,
+        theme,
+    ))
     .padding(padding::vertical(7))
     .style(|_| container::Style {
         background: Some(theme.colors.foreground_alt.into()),
@@ -664,7 +667,8 @@ fn c_draft_files<'a>(theme: &'a style::Theme, draft_files: &'a [DraftFile]) -> E
         .into()
 }
 
-// Enter sends, or picks from the @ or : list, and Shift+Enter breaks the line. Also adds the deletion shortcuts iced's default
+// Enter sends, picks from the @ or : list, or breaks the line in a code block. Shift+Enter always
+// breaks the line and Cmd+Enter always sends. Also adds the deletion shortcuts iced's default
 // bindings lack: Cmd+Backspace/Delete removes to the line boundary, Option (Ctrl off macOS) to
 // the word boundary. The Slack-style formatting shortcuts come from the shortcuts module.
 fn message_area_key_binding(
@@ -715,6 +719,8 @@ fn message_area_key_binding(
         keyboard::Key::Named(key::Named::Enter) => {
             return Some(if modifiers.shift() {
                 Binding::Enter
+            } else if modifiers.command() {
+                Binding::Custom(Message::MessageAreaSend)
             } else {
                 Binding::Custom(Message::MessageAreaEnter)
             });
