@@ -81,7 +81,7 @@ pub const SHORTCUTS_HELP: &[(&str, &[(&str, &str)])] = &[
             ("⌘N", "New chat"),
             ("⌥↑ / ⌥↓", "Previous / next conversation"),
             ("⌥⇧↑ / ⌥⇧↓", "Previous / next unread chat"),
-            ("⌘[ / ⌘]", "Back / forward"),
+            ("⌘[ / ⌘]", "Back / forward, also the mouse's side buttons"),
             ("⌘0", "Chats"),
             ("⌘1 … ⌘9", "Jump to a team"),
             ("⌘⇧M", "Activity"),

@@ -2,7 +2,7 @@ use iced::widget::{column, container, row, text};
 use iced::{border, Alignment, Element};
 use indexmap::IndexMap;
 
-use crate::components::cached_image::c_cached_image;
+use crate::components::cached_image::c_person_picture;
 use crate::style;
 use crate::types::Emoji;
 use crate::utils::truncate_name;
@@ -29,12 +29,10 @@ pub fn c_preview_message<'a>(
 
         let identifier = user_id.clone().replace(":", "");
 
-        let user_picture = c_cached_image(
+        let user_picture = c_person_picture(
             identifier.clone(),
             Message::FetchUserImage(identifier, user_id, display_name.clone()),
             31.0,
-            31.0,
-            4.0,
         );
 
         message_info = message_info.push(user_picture);

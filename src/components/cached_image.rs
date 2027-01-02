@@ -153,6 +153,39 @@ pub fn c_cached_image<'a>(
     c_placeholder(identifier, on_enter_unique, image_width, image_height)
 }
 
+// People's photos that are known to be one, or known to be initials
+static PHOTOS: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
+
+// A person's picture. Teams means photos to be round: around the circle it fills them up with a
+// faded copy. Initials come as a plain square, and stay one.
+pub fn c_person_picture<'a>(identifier: String, on_enter_unique: Message, size: f32) -> Element<'a, Message> {
+    let known = PHOTOS.lock().unwrap().get(&identifier).copied();
+    let photo = known.unwrap_or_else(|| {
+        let path = cached_image_path(&identifier);
+        if !path.exists() {
+            return false;
+        }
+        let photo = ::image::ImageReader::open(path)
+            .and_then(|reader| reader.with_guessed_format())
+            .is_ok_and(|reader| reader.decode().is_ok_and(|picture| is_photo(&picture.to_rgb8())));
+        PHOTOS.lock().unwrap().insert(identifier.clone(), photo);
+        photo
+    });
+    c_cached_image(identifier, on_enter_unique, size, size, if photo { size / 2.0 } else { 4.0 })
+}
+
+// Initials have the same color all along the edge, give or take what JPEG does to it
+fn is_photo(picture: &::image::RgbImage) -> bool {
+    let (width, height) = picture.dimensions();
+    let Some(first) = picture.pixels().next() else {
+        return false;
+    };
+    picture.enumerate_pixels().any(|(x, y, pixel)| {
+        (x == 0 || y == 0 || x == width - 1 || y == height - 1)
+            && pixel.0.iter().zip(first.0).any(|(a, b)| a.abs_diff(b) > 12)
+    })
+}
+
 // Grey box that fetches its picture the first time it is on screen. The trigger fills it: an
 // empty one is never in the viewport, so it never fetches.
 fn c_placeholder<'a>(
@@ -278,6 +311,18 @@ pub fn c_cached_gif<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initials_have_a_plain_edge_and_photos_dont() {
+        let mut picture = ::image::RgbImage::from_pixel(64, 64, ::image::Rgb([235, 211, 225]));
+        picture.put_pixel(30, 30, ::image::Rgb([80, 20, 60]));
+        picture.put_pixel(63, 10, ::image::Rgb([230, 214, 222]));
+        assert!(!is_photo(&picture));
+        for x in 10..50 {
+            picture.put_pixel(x, 63, ::image::Rgb([137, 138, 140]));
+        }
+        assert!(is_photo(&picture));
+    }
 
     #[test]
     fn a_failing_picture_is_tried_three_more_times_further_apart() {

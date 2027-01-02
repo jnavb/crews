@@ -11,6 +11,7 @@ use crate::widgets::selectable_rich_text::selectable_rich_text;
 use crate::widgets::selectable_text;
 use crate::widgets::selectable_text::selectable_text;
 use iced::Alignment;
+use ::linkify::{LinkFinder, LinkKind};
 use iced::border;
 use iced::mouse;
 use iced::padding;
@@ -323,6 +324,61 @@ fn transform_html<'a>(
     .into()
 }
 
+// What a message quotes, behind a line on its left
+fn quoted(theme: &style::Theme, content: impl Into<Element<'static, Message>>) -> Element<'static, Message> {
+    let color = theme.colors.line;
+    row![
+        container(space().width(3).height(Length::Fill)).style(move |_| container::Style {
+            background: Some(color.into()),
+            border: border::rounded(2),
+            ..Default::default()
+        }),
+        content.into(),
+    ]
+    .spacing(11)
+    .height(Length::Shrink)
+    .into()
+}
+
+// The text cut before and after each http(s) address in it, with where that one leads. Not bare
+// names like google.es, since file names such as draft.rs end in real country domains too.
+fn split_links(text: &str) -> Vec<(&str, Option<String>)> {
+    if !text.contains("://") {
+        return vec![(text, None)];
+    }
+    let mut finder = LinkFinder::new();
+    finder.kinds(&[LinkKind::Url]);
+    let mut pieces = Vec::new();
+    let mut done = 0;
+    for link in finder.links(text) {
+        let is_web = url::Url::parse(link.as_str()).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|host| host.contains('.'))
+        });
+        if !is_web {
+            continue;
+        }
+        if done < link.start() {
+            pieces.push((&text[done..link.start()], None));
+        }
+        pieces.push((link.as_str(), Some(link.as_str().to_string())));
+        done = link.end();
+    }
+    if done < text.len() {
+        pieces.push((&text[done..], None));
+    }
+    pieces
+}
+
+pub fn has_link(text: &str) -> bool {
+    split_links(text).iter().any(|(_, link)| link.is_some())
+}
+
+// Plain text as the message html that shows the same
+pub fn text_to_html(text: &str) -> String {
+    let escaped = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    escaped.replace("\r\n", "\n").replace('\n', "<br>")
+}
+
 // Adds the element's children to the flow it sits in
 fn walk_html<'a>(
     theme: &'a style::Theme,
@@ -385,7 +441,7 @@ fn walk_html<'a>(
                     if itemtype == "http://schema.skype.com/Emoji" {
                         if let Some(alt) = child_element.attr("alt") {
                             flow.inline(
-                                selectable_rich_text(vec![span::<(), Font>(utils::strip_skin_tones(alt)).font(style::EMOJI_FONT)])
+                                selectable_rich_text(vec![span::<(), Font>(utils::strip_skin_tones(alt)).font(style::EMOJI_FONT)]).line_height(style::MESSAGE_LINE_HEIGHT)
                                     .style(move |_| selectable_text::Style {
                                         color: None,
                                         selection_color: selection_color,
@@ -430,8 +486,6 @@ fn walk_html<'a>(
                     }
                 }
             } else if element_name == "blockquote" {
-                let color = theme.colors.foreground_surface;
-
                 match quote_kind(child_element.attr("itemtype")) {
                     Quote::Reply => {
                         let mut name = "Unknown User".to_string();
@@ -449,21 +503,16 @@ fn walk_html<'a>(
                             let text = element.text().collect::<String>();
 
                             flow.block(
-                                container(
-                                    container(column![
-                                        text!("{}", name).color(theme.colors.demo_text).size(14),
+                                container(quoted(
+                                    theme,
+                                    column![
+                                        text!("{}", name).color(theme.colors.demo_text).size(13),
                                         text!("{}", text)
-                                    ])
-                                    .padding(5)
-                                    .style(move |_| {
-                                        container::Style {
-                                            background: Some(color.into()),
-                                            border: border::rounded(5),
-                                            ..Default::default()
-                                        }
-                                    }),
-                                )
-                                .padding(padding::bottom(8))
+                                            .color(theme.shades.quote_text)
+                                            .line_height(style::MESSAGE_LINE_HEIGHT)
+                                    ],
+                                ))
+                                .padding(padding::bottom(4))
                                 .into(),
                             );
                         }
@@ -471,39 +520,24 @@ fn walk_html<'a>(
                     // A whole message (paragraphs, images, code) sits inside, so it renders in full
                     Quote::Forward => {
                         flow.block(
-                            container(
-                                container(column![
-                                    text("Forwarded").color(theme.colors.demo_text).size(14),
+                            container(quoted(
+                                theme,
+                                column![
+                                    text("Forwarded").color(theme.colors.demo_text).size(13),
                                     transform_html(
                                         theme,
                                         child_element,
                                         cascading_properties.clone()
                                     )
-                                ])
-                                .padding(5)
-                                .style(move |_| container::Style {
-                                    background: Some(color.into()),
-                                    border: border::rounded(4),
-                                    ..Default::default()
-                                }),
-                            )
+                                ],
+                            ))
                             .padding(padding::vertical(4))
                             .into(),
                         );
                     }
                     Quote::Plain => {
                         flow.block(
-                            container(row![
-                                text("| ").color(theme.colors.demo_text),
-                                transform_html(theme, child_element, cascading_properties.clone())
-                            ])
-                            .padding(5)
-                            .style(move |_| container::Style {
-                                background: Some(color.into()),
-                                border: border::rounded(4),
-                                ..Default::default()
-                            })
-                            .into(),
+                            quoted(theme, transform_html(theme, child_element, cascading_properties.clone())),
                         );
                     }
                 }
@@ -531,6 +565,7 @@ fn walk_html<'a>(
                     .lines()
                     .map(|line| {
                         selectable_text(format!("{}", line.to_string()))
+                            .line_height(style::MESSAGE_LINE_HEIGHT)
                             .font(Font::MONOSPACE)
                             .style(move |_| selectable_text::Style {
                                 color: None,
@@ -668,7 +703,16 @@ fn walk_html<'a>(
             } else {
                 text_content.split_inclusive(" ").collect()
             };
-            for word in pieces {
+            // An address typed without being made a link still opens
+            let pieces = pieces.into_iter().flat_map(|piece| {
+                if link_href.is_some() || mentioned.is_some() {
+                    vec![(piece, link_href.clone())]
+                } else {
+                    split_links(piece)
+                }
+            });
+            for (word, link_href) in pieces {
+                let color = if link_href.is_some() { theme.colors.text_link } else { color };
                 let spans = vec![if link_href.is_some() || mentioned.is_some() {
                     span::<(), Font>(word.to_string())
                         .font(font_text)
@@ -686,7 +730,7 @@ fn walk_html<'a>(
 
                 if let Some(person) = mentioned.clone() {
                     flow.inline(
-                        selectable_rich_text(spans)
+                        selectable_rich_text(spans).line_height(style::MESSAGE_LINE_HEIGHT)
                             .on_link(move |_| Message::OpenPersonChat(person.clone()))
                             .style(move |_| selectable_text::Style {
                                 color: None,
@@ -696,7 +740,7 @@ fn walk_html<'a>(
                     );
                 } else if let Some(href) = link_href.clone() {
                     flow.inline(
-                        selectable_rich_text(spans)
+                        selectable_rich_text(spans).line_height(style::MESSAGE_LINE_HEIGHT)
                             .on_link(move |_| Message::LinkClicked(href.clone()))
                             .style(move |_| selectable_text::Style {
                                 color: None,
@@ -706,7 +750,7 @@ fn walk_html<'a>(
                     );
                 } else {
                     flow.inline(
-                        selectable_rich_text(spans)
+                        selectable_rich_text(spans).line_height(style::MESSAGE_LINE_HEIGHT)
                             .style(move |_| selectable_text::Style {
                                 color: None,
                                 selection_color: selection_color,
@@ -872,6 +916,23 @@ mod tests {
             assert!(!html(text).contains("<pre") && html(text).contains("```"), "{text}: {}", html(text));
         }
         assert!(html("```a```\nafter").contains("<p>after</p>"));
+    }
+
+    #[test]
+    fn addresses_with_http_become_links() {
+        let split = |text: &'static str| {
+            super::split_links(text).into_iter().map(|(piece, link)| (piece, link.is_some())).collect::<Vec<_>>()
+        };
+        assert_eq!(split("https://asdf.anything "), [("https://asdf.anything", true), (" ", false)]);
+        assert_eq!(split("(http://a.io/x?y=1)."), [("(", false), ("http://a.io/x?y=1", true), (").", false)]);
+        for text in ["motionapp.com", "draft.rs", "https://localhost", "ftp://a.com/x", "https://", "a://b.c"] {
+            assert_eq!(split(text), [(text, false)]);
+        }
+    }
+
+    #[test]
+    fn plain_text_stays_the_same_as_html() {
+        assert_eq!(super::text_to_html("a <b> & c\nhttps://a.io"), "a &lt;b&gt; &amp; c<br>https://a.io");
     }
 
     #[test]

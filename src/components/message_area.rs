@@ -6,13 +6,12 @@ use crate::widgets::click_area::click_area;
 use crate::widgets::code_boxes::code_boxes;
 use iced::widget::{
     column, container, image, rich_text, row, space, span, stack, text, text_editor,
-    text_input, tooltip,
-};
+    text_input, };
 use iced::{Alignment, Border, ContentFit, Element, Font, Length, Padding, border, font, padding};
 use indexmap::IndexMap;
 
 use crate::components::emoji_picker::c_emoji_picker;
-use crate::components::toooltip::{c_tooltip, c_tooltip_shortcut};
+use crate::components::toooltip::{c_tooltip, c_tooltip_shortcut, tooltip};
 use crate::types::{Emoji, MessageAreaAction};
 use crate::widgets::anchored_overlay::anchored_overlay;
 use crate::{Message, Page};
@@ -46,9 +45,9 @@ pub fn c_message_area<'a>(
             .highlight_with::<SpanHighlighter>(message_area_content.highlights(theme), |format, _| *format)
             // Shrink measures the text as laid out, so wrapped rows count as lines too. Its min and
             // max bound the text without the padding, yet the editor scrolls within them minus the
-            // padding, so the vertical padding sits on the container: 23px + 10px keeps the empty box 33px.
+            // padding, so the vertical padding sits on the container: 19px + 14px keeps the empty box 33px.
             .height(Length::Shrink)
-            .min_height(23)
+            .min_height(19)
             .max_height(*message_area_height)
             .padding(padding::horizontal(5))
             .on_action(move |action| Message::MessageAreaEdit(action))
@@ -66,7 +65,7 @@ pub fn c_message_area<'a>(
         message_area_content,
         theme,
     ))
-    .padding(padding::vertical(5))
+    .padding(padding::vertical(7))
     .style(|_| container::Style {
         background: Some(theme.colors.foreground_alt.into()),
         border: border::rounded(4),
@@ -341,8 +340,7 @@ pub fn c_message_area<'a>(
                         tooltip(
                             click_area(
                                 text("Aa")
-                                    .size(16)
-                                    .color(if show_formatting { theme.colors.text } else { theme.colors.demo_text })
+                                    .color(if show_formatting { theme.colors.text } else { theme.shades.icon })
                             )
                             .on_press(Message::ToggleFormatting)
                             .interaction(iced::mouse::Interaction::Pointer),
@@ -419,7 +417,7 @@ pub fn c_message_area<'a>(
             border: Border {
                 color: theme.colors.line,
                 width: 1.0,
-                radius: 6.0.into(),
+                radius: 10.0.into(),
             },
             ..Default::default()
         }),
