@@ -12336,7 +12336,7 @@
 			"world"
 		]
 	},
-	"spiralcalendar": {
+	"1f4c6_tearoffcalendar": {
 		"unicode": "📆",
 		"category": "Objects",
 		"keywords": [
@@ -18302,7 +18302,7 @@
 		"category": "Objects",
 		"keywords": ["spiral notepad", "memo", "stationery", "note", "pad"]
 	},
-	"1f4c6_tearoffcalendar": {
+	"spiralcalendar": {
 		"unicode": "🗓️",
 		"category": "Objects",
 		"keywords": ["spiral calendar", "date", "schedule", "planning", "pad"]

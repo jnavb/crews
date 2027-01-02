@@ -18,6 +18,36 @@ const SECTION_TITLE_HEIGHT: f32 = 24.0;
 // Two rows of the emoji you use most
 const RECENT_COUNT: usize = 2 * EMOJIS_PER_ROW;
 
+// Teams has several emoji for some glyphs, such as "laughdog", all drawn as the same one here. The
+// picker offers the first of them, or the one listed here, as that's what others see in Teams.
+const PLAIN: [&str; 13] = [
+    "smile",
+    "expressionless",
+    "unamused",
+    "relieved",
+    "party",
+    "smilerobot",
+    "smilecat",
+    "heart",
+    "oldwoman",
+    "smiledog",
+    "koala",
+    "soccerball",
+    "recycle",
+];
+
+// Each glyph once
+fn distinct(emoji_map: &IndexMap<String, Emoji>) -> IndexMap<&str, (&str, &Emoji)> {
+    let mut shown = IndexMap::with_capacity(emoji_map.len());
+    for (id, emoji) in emoji_map {
+        let glyph = emoji.unicode.trim_end_matches('\u{FE0F}');
+        if !shown.contains_key(glyph) || PLAIN.contains(&id.as_str()) {
+            shown.insert(glyph, (id.as_str(), emoji));
+        }
+    }
+    shown
+}
+
 // Hovering shows the :code: that typing in the draft completes to
 fn emoji_button<'a, F>(
     theme: &'a Theme,
@@ -54,6 +84,7 @@ pub fn c_emoji_picker<'a, F>(
 where
     F: Fn(String, String) -> Message + 'a,
 {
+    let emojis = distinct(emoji_map);
     let mut jumps: Vec<(&str, f32)> = Vec::new();
     let emoji_scrollable = container(
         scrollable(if search_emojis_input_value == "" {
@@ -70,12 +101,12 @@ where
             ];
 
             for unicode in emoji_usage::top(RECENT_COUNT) {
-                if let Some((emoji_id, emoji)) = emoji_map.iter().find(|(_, emoji)| emoji.unicode == unicode) {
+                if let Some((emoji_id, emoji)) = emojis.get(unicode.trim_end_matches('\u{FE0F}')) {
                     sections[0].2.push(emoji_button(theme, emoji_id, emoji, &on_pick));
                 }
             }
 
-            for (emoji_id, emoji) in emoji_map {
+            for (emoji_id, emoji) in emojis.values() {
                 let section = match emoji.category.as_str() {
                     "Smileys & Emotion" => 1,
                     "People & Body" => 2,
@@ -107,7 +138,7 @@ where
         } else {
             let mut emoji_row = row![];
 
-            for (emoji_id, emoji) in emoji_map {
+            for (emoji_id, emoji) in emojis.values() {
                 if emoji.keywords.iter().any(|s| {
                     s.to_lowercase()
                         .contains(search_emojis_input_value.to_lowercase().as_str())
@@ -190,4 +221,27 @@ where
     .on_exit(Message::ExitEmojiPicker)
     .interaction(iced::mouse::Interaction::Idle)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn each_glyph_once_as_the_plain_emoji() {
+        let emoji_map: IndexMap<String, Emoji> =
+            serde_json::from_str(include_str!("../../resources/emojis.json")).unwrap();
+        let glyph = |emoji: &Emoji| emoji.unicode.replace('\u{FE0F}', "");
+        let shown = distinct(&emoji_map);
+
+        let glyphs: HashSet<String> = shown.values().map(|(_, emoji)| glyph(emoji)).collect();
+        assert_eq!(glyphs.len(), shown.len());
+        assert_eq!(glyphs, emoji_map.values().map(glyph).collect());
+
+        let ids: HashSet<&str> = shown.values().map(|(id, _)| *id).collect();
+        for id in PLAIN.iter().chain(&["like", "handsinair", "clap", "sad", "cool"]) {
+            assert!(ids.contains(id), "{id}");
+        }
+    }
 }

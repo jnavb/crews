@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use iced::alignment::Vertical;
 use crate::widgets::click_area::{ClickArea, click_area};
 use iced::widget::{
-    column, container, row, scrollable, space, stack, svg, text,
+    column, container, rich_text, row, scrollable, space, span, stack, svg, text,
 };
 use iced::{Alignment, Border, Element, Length, Padding, border, padding};
 
@@ -110,9 +110,15 @@ pub fn c_sidebar<'a>(
                     .on_enter(Message::PrefetchTeam(team.id.clone(), channel_id))
                     .interaction(iced::mouse::Interaction::Pointer),
                 container(
-                    row![text(&team.display_name).wrapping(text::Wrapping::WordOrGlyph)]
-                        .push(shortcut.map(|shortcut| text(shortcut).color(theme.colors.demo_text)))
-                        .spacing(8)
+                    // One text, so the shortcut wraps with a long name instead of being pushed out
+                    rich_text::<(), Message, _, _>(
+                        std::iter::once(span(team.display_name.as_str()))
+                            .chain(shortcut.map(|shortcut| {
+                                span(format!("  {shortcut}")).color(theme.colors.demo_text)
+                            }))
+                            .collect::<Vec<_>>(),
+                    )
+                    .wrapping(text::Wrapping::WordOrGlyph),
                 )
                     .max_width(190)
                     .style(|_| container::Style {
